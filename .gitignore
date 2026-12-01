@@ -52,3 +52,6 @@ Thumbs.db
 *.pem
 *.db
 *.sqlite
+
+# Security Audit Output (local run artifacts)
+/security-audit/
