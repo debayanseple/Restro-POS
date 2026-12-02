@@ -1,11 +1,43 @@
 [
   {
-    "id": "aud_1796205815710_0cr6",
-    "actor": "Self-Serve Signup",
-    "action": "New Signup (Pending Review)",
-    "target": "mohit daba (mohitpaul.dev@gmail.com)",
-    "category": "tenant",
-    "timestamp": "2026-12-02T10:03:35.698Z"
+    "id": "aud_1796208198499_9f87",
+    "actor": "Super Admin",
+    "action": "Changed Plan to Enterprise",
+    "target": "Mohit DHAVA",
+    "category": "subscription",
+    "timestamp": "2026-12-02T10:43:18.500Z"
+  },
+  {
+    "id": "aud_1796208193677_uczq",
+    "actor": "Super Admin",
+    "action": "Changed Plan to Pro",
+    "target": "Mohit DHAVA",
+    "category": "subscription",
+    "timestamp": "2026-12-02T10:43:13.677Z"
+  },
+  {
+    "id": "aud_1796207312792_wtrw",
+    "actor": "Super Admin",
+    "action": "Changed Plan to Enterprise",
+    "target": "Mohit DHAVA",
+    "category": "subscription",
+    "timestamp": "2026-12-02T10:28:32.792Z"
+  },
+  {
+    "id": "aud_1796207308608_z8cz",
+    "actor": "Super Admin",
+    "action": "Approved Upgrade to Pro",
+    "target": "Mohit DHAVA",
+    "category": "subscription",
+    "timestamp": "2026-12-02T10:28:28.608Z"
+  },
+  {
+    "id": "aud_1796207266006_w0t9",
+    "actor": "Paulmohit974",
+    "action": "Requested Upgrade to Pro",
+    "target": "Mohit DHAVA (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-02T10:27:46.006Z"
   },
   {
     "id": "aud_1796125287055_x9z4",

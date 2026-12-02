@@ -1,5 +1,19 @@
 [
   {
+    "id": "upg_1796207266008_2h4e",
+    "name": "Paulmohit974",
+    "restaurantName": "Mohit DHAVA",
+    "phone": "Not provided",
+    "email": "paulmohit974@gmail.com",
+    "restaurantType": "Plan Upgrade -> Pro",
+    "preferredSlot": "Immediate Upgrade",
+    "notes": "Requested upgrade from Starter to Pro",
+    "createdAt": "2026-12-02T10:27:46.006Z",
+    "status": "completed",
+    "tenantId": "ten_1796114806864_f5ua",
+    "requestedPlan": "Pro"
+  },
+  {
     "id": "upg_1796118189287_gf38",
     "name": "Debayan Seple",
     "restaurantName": "Urban Dhaba",

@@ -22,6 +22,7 @@ import {
   Play,
   ArrowUpRight,
   Clock,
+  AlertTriangle,
 } from "lucide-react"
 
 function formatTimestamp(iso?: string): string {
@@ -92,6 +93,33 @@ export function SuperAdminPortal({
 
   // Platform Settings draft
   const [settingsSavedMsg, setSettingsSavedMsg] = useState(false)
+
+  // Confirmation & Payment Verification Dialog
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string
+    message: string
+    confirmLabel: string
+    tone: "primary" | "danger" | "warning"
+    requirePaymentCheck?: boolean
+    onConfirm: () => Promise<void> | void
+  } | null>(null)
+  const [paymentConfirmed, setPaymentConfirmed] = useState<"yes" | "no" | null>(null)
+  const [isConfirmingAction, setIsConfirmingAction] = useState(false)
+
+  const openConfirmDialog = (cfg: {
+    title: string
+    message: string
+    confirmLabel: string
+    tone?: "primary" | "danger" | "warning"
+    requirePaymentCheck?: boolean
+    onConfirm: () => Promise<void> | void
+  }) => {
+    setPaymentConfirmed(null)
+    setConfirmDialog({
+      ...cfg,
+      tone: cfg.tone || "primary",
+    })
+  }
 
   const loadData = async () => {
     try {
@@ -437,13 +465,25 @@ export function SuperAdminPortal({
                     <div className="flex flex-wrap items-center gap-2">
                       <select
                         value={t.plan}
-                        onChange={(e) =>
-                          postSuperAdminAction({
-                            action: "update_tenant",
-                            id: t.id,
-                            plan: e.target.value,
+                        onChange={(e) => {
+                          const nextPlan = e.target.value as PlanTier
+                          if (nextPlan === t.plan) return
+                          const nextPrice = platformSettings?.planPrices[nextPlan] ?? 0
+                          openConfirmDialog({
+                            title: `Change Plan for ${t.name}`,
+                            message: `You are about to change ${t.name} from ${t.plan} to ${nextPlan} (₹${nextPrice.toLocaleString("en-IN")}/mo).`,
+                            confirmLabel: `Confirm Change to ${nextPlan}`,
+                            tone: "primary",
+                            requirePaymentCheck: true,
+                            onConfirm: async () => {
+                              await postSuperAdminAction({
+                                action: "update_tenant",
+                                id: t.id,
+                                plan: nextPlan,
+                              })
+                            },
                           })
-                        }
+                        }}
                         className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold focus:outline-none cursor-pointer ${inputClass}`}
                       >
                         <option value="Starter">
@@ -460,13 +500,24 @@ export function SuperAdminPortal({
                       {t.status !== "Active" ? (
                         <button
                           type="button"
-                          onClick={() =>
-                            postSuperAdminAction({
-                              action: "update_tenant",
-                              id: t.id,
-                              status: "Active",
+                          onClick={() => {
+                            const isPending = t.status === "Pending Review"
+                            openConfirmDialog({
+                              title: isPending ? `Approve ${t.name}?` : `Activate ${t.name}?`,
+                              message: isPending
+                                ? `Approving ${t.name} (${t.plan} Plan) will unlock order taking and menu management for this restaurant.`
+                                : `Reactivate ${t.name} so staff and admins can sign in again?`,
+                              confirmLabel: isPending ? "Approve Account" : "Activate Account",
+                              tone: "primary",
+                              onConfirm: async () => {
+                                await postSuperAdminAction({
+                                  action: "update_tenant",
+                                  id: t.id,
+                                  status: "Active",
+                                })
+                              },
                             })
-                          }
+                          }}
                           className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1 cursor-pointer transition"
                         >
                           <Play className="w-3 h-3" />
@@ -476,10 +527,18 @@ export function SuperAdminPortal({
                         <button
                           type="button"
                           onClick={() =>
-                            postSuperAdminAction({
-                              action: "update_tenant",
-                              id: t.id,
-                              status: "Suspended",
+                            openConfirmDialog({
+                              title: `Suspend ${t.name}?`,
+                              message: `Suspending ${t.name} will immediately log out active sessions and block sign-in until reactivated.`,
+                              confirmLabel: "Suspend Account",
+                              tone: "warning",
+                              onConfirm: async () => {
+                                await postSuperAdminAction({
+                                  action: "update_tenant",
+                                  id: t.id,
+                                  status: "Suspended",
+                                })
+                              },
                             })
                           }
                           className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 font-semibold flex items-center gap-1 cursor-pointer transition"
@@ -492,7 +551,15 @@ export function SuperAdminPortal({
                       <button
                         type="button"
                         onClick={() =>
-                          postSuperAdminAction({ action: "delete_tenant", id: t.id })
+                          openConfirmDialog({
+                            title: `Remove ${t.name}?`,
+                            message: `Are you sure you want to permanently remove ${t.name} from the platform directory? This action cannot be undone.`,
+                            confirmLabel: "Remove Tenant",
+                            tone: "danger",
+                            onConfirm: async () => {
+                              await postSuperAdminAction({ action: "delete_tenant", id: t.id })
+                            },
+                          })
                         }
                         title="Remove tenant"
                         className="p-1.5 rounded-lg border border-red-500/30 text-red-500 hover:bg-red-500/10 cursor-pointer transition"
@@ -576,11 +643,20 @@ export function SuperAdminPortal({
                           <button
                             type="button"
                             onClick={() =>
-                              postSuperAdminAction({
-                                action: "approve_upgrade",
-                                id: req.id,
-                                tenantId: req.tenantId,
-                                requestedPlan: targetPlan,
+                              openConfirmDialog({
+                                title: `Approve Upgrade to ${targetPlan}?`,
+                                message: `Confirm upgrading ${req.restaurantName} to the ${targetPlan} plan (₹${(platformSettings?.planPrices[targetPlan] ?? 0).toLocaleString("en-IN")}/mo).`,
+                                confirmLabel: `Approve & Upgrade to ${targetPlan}`,
+                                tone: "primary",
+                                requirePaymentCheck: true,
+                                onConfirm: async () => {
+                                  await postSuperAdminAction({
+                                    action: "approve_upgrade",
+                                    id: req.id,
+                                    tenantId: req.tenantId,
+                                    requestedPlan: targetPlan,
+                                  })
+                                },
                               })
                             }
                             className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5 cursor-pointer transition"
@@ -591,10 +667,18 @@ export function SuperAdminPortal({
                           <button
                             type="button"
                             onClick={() =>
-                              postSuperAdminAction({
-                                action: "update_demo_request",
-                                id: req.id,
-                                status: "completed",
+                              openConfirmDialog({
+                                title: "Dismiss Upgrade Request?",
+                                message: `Dismiss the ${targetPlan} upgrade request from ${req.restaurantName} without changing their plan?`,
+                                confirmLabel: "Dismiss Request",
+                                tone: "warning",
+                                onConfirm: async () => {
+                                  await postSuperAdminAction({
+                                    action: "update_demo_request",
+                                    id: req.id,
+                                    status: "completed",
+                                  })
+                                },
                               })
                             }
                             className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${inputClass}`}
@@ -674,13 +758,23 @@ export function SuperAdminPortal({
                     <div className="flex flex-wrap items-center gap-2">
                       <select
                         value={req.status}
-                        onChange={(e) =>
-                          postSuperAdminAction({
-                            action: "update_demo_request",
-                            id: req.id,
-                            status: e.target.value,
+                        onChange={(e) => {
+                          const nextStatus = e.target.value
+                          if (nextStatus === req.status) return
+                          openConfirmDialog({
+                            title: "Update Demo Request Status?",
+                            message: `Change demo lead status for ${req.restaurantName} from "${req.status}" to "${nextStatus}"?`,
+                            confirmLabel: "Update Status",
+                            tone: "primary",
+                            onConfirm: async () => {
+                              await postSuperAdminAction({
+                                action: "update_demo_request",
+                                id: req.id,
+                                status: nextStatus,
+                              })
+                            },
                           })
-                        }
+                        }}
                         className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold focus:outline-none cursor-pointer ${inputClass}`}
                       >
                         <option value="new">New</option>
@@ -692,7 +786,15 @@ export function SuperAdminPortal({
                       {req.status !== "completed" && (
                         <button
                           type="button"
-                          onClick={() => handleConvertDemoToTrial(req)}
+                          onClick={() =>
+                            openConfirmDialog({
+                              title: `Convert ${req.restaurantName} to Trial?`,
+                              message: `This will provision a new Trial tenant account for ${req.restaurantName} (${req.name}) and mark this demo request completed.`,
+                              confirmLabel: "Convert to Trial",
+                              tone: "primary",
+                              onConfirm: () => handleConvertDemoToTrial(req),
+                            })
+                          }
                           className="px-3 py-1.5 rounded-lg bg-[#C46B4E] hover:bg-[#B25C40] text-white font-semibold flex items-center gap-1 cursor-pointer transition"
                         >
                           <Sparkles className="w-3 h-3" />
@@ -796,9 +898,24 @@ export function SuperAdminPortal({
                       <button
                         key={p}
                         type="button"
-                        onClick={() =>
-                          postSuperAdminAction({ action: "update_tenant", id: t.id, plan: p })
-                        }
+                        onClick={() => {
+                          if (t.plan === p) return
+                          const nextPrice = platformSettings?.planPrices[p] ?? 0
+                          openConfirmDialog({
+                            title: `Change Plan for ${t.name}`,
+                            message: `You are about to change ${t.name} from ${t.plan} to ${p} (₹${nextPrice.toLocaleString("en-IN")}/mo).`,
+                            confirmLabel: `Confirm Change to ${p}`,
+                            tone: "primary",
+                            requirePaymentCheck: true,
+                            onConfirm: async () => {
+                              await postSuperAdminAction({
+                                action: "update_tenant",
+                                id: t.id,
+                                plan: p,
+                              })
+                            },
+                          })
+                        }}
                         className={`px-3 py-1 rounded-lg font-semibold transition cursor-pointer ${
                           t.plan === p
                             ? "bg-[#C46B4E] text-white"
@@ -1298,6 +1415,160 @@ export function SuperAdminPortal({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Confirmation & Payment Verification Modal */}
+      {confirmDialog && (
+        <div
+          onClick={() => {
+            if (!isConfirmingAction) setConfirmDialog(null)
+          }}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl border shadow-2xl overflow-hidden ${cardClass}`}
+          >
+            <div
+              className={`px-5 py-4 border-b flex items-center justify-between ${
+                isDarkMode ? "border-[#252938]" : "border-slate-200"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                    confirmDialog.tone === "danger"
+                      ? "bg-red-500/15 text-red-500"
+                      : confirmDialog.tone === "warning"
+                      ? "bg-amber-500/15 text-amber-500"
+                      : "bg-[#C46B4E]/15 text-[#C46B4E]"
+                  }`}
+                >
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <h3 className={`font-bold text-sm ${textMain}`}>{confirmDialog.title}</h3>
+              </div>
+              <button
+                type="button"
+                disabled={isConfirmingAction}
+                onClick={() => setConfirmDialog(null)}
+                className="p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <p className={`leading-relaxed ${textMuted}`}>{confirmDialog.message}</p>
+
+              {confirmDialog.requirePaymentCheck && (
+                <div
+                  className={`p-4 rounded-xl border space-y-3 ${
+                    isDarkMode
+                      ? "bg-amber-500/10 border-amber-500/30"
+                      : "bg-amber-50 border-amber-200"
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                    <div>
+                      <div
+                        className={`font-bold ${
+                          isDarkMode ? "text-amber-300" : "text-amber-900"
+                        }`}
+                      >
+                        Payment Warning — Payment Collected?
+                      </div>
+                      <p
+                        className={`text-[11px] mt-0.5 ${
+                          isDarkMode ? "text-amber-200/80" : "text-amber-800"
+                        }`}
+                      >
+                        Verify whether subscription payment has been collected before changing this tenant&apos;s plan.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPaymentConfirmed("yes")}
+                      className={`py-2 px-3 rounded-lg border font-bold text-xs transition cursor-pointer ${
+                        paymentConfirmed === "yes"
+                          ? "bg-emerald-600 border-emerald-600 text-white shadow-xs"
+                          : isDarkMode
+                          ? "bg-[#1a1c26] border-[#2d3142] text-slate-200 hover:border-emerald-500/50"
+                          : "bg-white border-slate-200 text-slate-700 hover:border-emerald-500"
+                      }`}
+                    >
+                      Yes, Payment Collected
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPaymentConfirmed("no")}
+                      className={`py-2 px-3 rounded-lg border font-bold text-xs transition cursor-pointer ${
+                        paymentConfirmed === "no"
+                          ? "bg-red-600 border-red-600 text-white shadow-xs"
+                          : isDarkMode
+                          ? "bg-[#1a1c26] border-[#2d3142] text-slate-200 hover:border-red-500/50"
+                          : "bg-white border-slate-200 text-slate-700 hover:border-red-500"
+                      }`}
+                    >
+                      No, Not Collected
+                    </button>
+                  </div>
+
+                  {paymentConfirmed === "no" && (
+                    <p className="text-[11px] font-semibold text-red-500">
+                      Plan cannot be changed until payment is collected.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div
+              className={`px-5 py-3.5 border-t flex justify-end gap-2 ${
+                isDarkMode ? "border-[#252938]" : "border-slate-200"
+              }`}
+            >
+              <button
+                type="button"
+                disabled={isConfirmingAction}
+                onClick={() => setConfirmDialog(null)}
+                className={`px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${inputClass}`}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  isConfirmingAction ||
+                  (confirmDialog.requirePaymentCheck && paymentConfirmed !== "yes")
+                }
+                onClick={async () => {
+                  if (confirmDialog.requirePaymentCheck && paymentConfirmed !== "yes") return
+                  setIsConfirmingAction(true)
+                  try {
+                    await confirmDialog.onConfirm()
+                    setConfirmDialog(null)
+                  } finally {
+                    setIsConfirmingAction(false)
+                  }
+                }}
+                className={`px-4 py-2 rounded-xl text-white text-xs font-bold transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                  confirmDialog.tone === "danger"
+                    ? "bg-red-600 hover:bg-red-700"
+                    : confirmDialog.tone === "warning"
+                    ? "bg-amber-600 hover:bg-amber-700"
+                    : "bg-[#C46B4E] hover:bg-[#B25C40]"
+                }`}
+              >
+                {isConfirmingAction ? "Processing..." : confirmDialog.confirmLabel}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
