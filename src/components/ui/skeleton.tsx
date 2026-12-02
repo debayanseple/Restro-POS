@@ -412,22 +412,6 @@ export function PortalShellSkeleton({
         isDarkMode ? "bg-[#20252B] text-[#F7F5F0]" : "bg-[#F7F5F0] text-[#20252B]"
       }`}
     >
-      {/* Top Status Strip Skeleton */}
-      <div
-        className={`h-8 px-4 flex items-center justify-between border-b shrink-0 ${
-          isDarkMode ? "bg-[#141620] border-[#202330]" : "bg-slate-100 border-slate-200"
-        }`}
-      >
-        <div className="flex items-center gap-2.5">
-          <Skeleton isDarkMode={isDarkMode} className="h-2.5 w-2.5 rounded-full" />
-          <Skeleton isDarkMode={isDarkMode} className="h-3 w-44" />
-        </div>
-        <div className="flex items-center gap-3">
-          <Skeleton isDarkMode={isDarkMode} className="h-4 w-32 rounded-md" />
-          <Skeleton isDarkMode={isDarkMode} className="h-4 w-16 rounded-md" />
-        </div>
-      </div>
-
       <div className="flex-1 flex overflow-hidden">
         {/* Left Sidebar Skeleton */}
         <aside
