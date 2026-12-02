@@ -2,11 +2,12 @@ import { NextResponse } from "next/server"
 import { readStore, writeStore } from "@/lib/serverless-store"
 import type { DemoBookingRequest } from "@/app/api/contact/route"
 import { DEFAULT_RESTAURANT_SETTINGS, RestaurantSettings } from "@/lib/restaurant-settings"
+import { requireRole } from "@/lib/server-auth"
 
 export const dynamic = "force-dynamic"
 
 export type PlanTier = "Starter" | "Pro" | "Enterprise"
-export type TenantStatus = "Active" | "Trial" | "Suspended"
+export type TenantStatus = "Active" | "Trial" | "Pending Review" | "Suspended"
 
 export interface TenantAccount {
   id: string
@@ -167,6 +168,9 @@ function appendAuditLog(
 }
 
 export async function GET() {
+  const auth = await requireRole(["super-admin"])
+  if (auth.error) return auth.error
+
   const rawTenants = readStore<TenantAccount[]>("tenants.json", DEFAULT_TENANTS)
   const activeSettings = readStore<RestaurantSettings>(
     "settings.json",
@@ -210,6 +214,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const auth = await requireRole(["super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
     const { action } = body
@@ -227,7 +234,7 @@ export async function POST(request: Request) {
       const plan: PlanTier = ["Starter", "Pro", "Enterprise"].includes(body.plan)
         ? body.plan
         : "Starter"
-      const status: TenantStatus = ["Active", "Trial", "Suspended"].includes(body.status)
+      const status: TenantStatus = ["Active", "Trial", "Pending Review", "Suspended"].includes(body.status)
         ? body.status
         : "Active"
       const outlets = Math.max(1, Number(body.outlets) || 1)
@@ -278,7 +285,7 @@ export async function POST(request: Request) {
         if (t.id !== id) return t
         targetName = t.name
         const nextPlan: PlanTier = ["Starter", "Pro", "Enterprise"].includes(plan) ? plan : t.plan
-        const nextStatus: TenantStatus = ["Active", "Trial", "Suspended"].includes(status)
+        const nextStatus: TenantStatus = ["Active", "Trial", "Pending Review", "Suspended"].includes(status)
           ? status
           : t.status
         return {
@@ -312,6 +319,53 @@ export async function POST(request: Request) {
         "tenant"
       )
       return NextResponse.json({ success: true, tenants: updated, auditLogs })
+    }
+
+    if (action === "approve_upgrade") {
+      const { id, tenantId, requestedPlan } = body
+      const nextPlan: PlanTier = ["Starter", "Pro", "Enterprise"].includes(requestedPlan)
+        ? requestedPlan
+        : "Pro"
+
+      const requests = readStore<any[]>("demo-requests.json", [])
+      const targetReq = requests.find((r) => r.id === id)
+      const updatedRequests = requests.map((r) =>
+        r.id === id ? { ...r, status: "completed" } : r
+      )
+      writeStore("demo-requests.json", updatedRequests)
+
+      const tenants = readStore<TenantAccount[]>("tenants.json", DEFAULT_TENANTS)
+      let upgradedName = targetReq?.restaurantName || tenantId || "Tenant"
+      const updatedTenants = tenants.map((t) => {
+        const matches =
+          (tenantId && t.id === tenantId) ||
+          (targetReq?.tenantId && t.id === targetReq.tenantId) ||
+          (targetReq?.email && t.email?.toLowerCase() === String(targetReq.email).toLowerCase()) ||
+          (targetReq?.restaurantName && t.name.toLowerCase() === String(targetReq.restaurantName).toLowerCase())
+        if (!matches) return t
+        upgradedName = t.name
+        return {
+          ...t,
+          plan: nextPlan,
+          monthlyPrice: platformSettings.planPrices[nextPlan] ?? t.monthlyPrice,
+          status: "Active" as TenantStatus,
+        }
+      })
+      writeStore("tenants.json", updatedTenants)
+
+      const auditLogs = appendAuditLog(
+        "Super Admin",
+        `Approved Upgrade to ${nextPlan}`,
+        upgradedName,
+        "subscription"
+      )
+
+      return NextResponse.json({
+        success: true,
+        tenants: updatedTenants,
+        demoRequests: updatedRequests,
+        auditLogs,
+      })
     }
 
     if (action === "update_demo_request") {

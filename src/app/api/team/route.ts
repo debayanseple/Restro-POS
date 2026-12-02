@@ -1,25 +1,36 @@
 import { NextResponse } from "next/server"
 import { MASTER_TEAM_MEMBERS, TeamMember, StaffRole } from "@/lib/team-catalog"
-import { readStore, writeStore } from "@/lib/serverless-store"
+import { readStore, writeStore, tenantFile, getRequestRestaurantId } from "@/lib/serverless-store"
+import { requireRole } from "@/lib/server-auth"
 
 export const dynamic = "force-dynamic"
 
 function getTeamMembers(): TeamMember[] {
-  return readStore<TeamMember[]>("team.json", MASTER_TEAM_MEMBERS)
+  const rid = getRequestRestaurantId()
+  return readStore<TeamMember[]>(
+    tenantFile("team.json", rid),
+    rid === "demo-restaurant-1" ? MASTER_TEAM_MEMBERS : []
+  )
 }
 
 function saveTeamMembers(members: TeamMember[]) {
-  writeStore("team.json", members)
+  writeStore(tenantFile("team.json"), members)
 }
 
 // GET: Return all team members
 export async function GET() {
+  const auth = await requireRole(["restaurant-admin", "super-admin"])
+  if (auth.error) return auth.error
+
   const members = getTeamMembers()
   return NextResponse.json({ success: true, members })
 }
 
 // POST: Add a new staff member or bulk replace
 export async function POST(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
 
@@ -98,6 +109,9 @@ export async function POST(request: Request) {
 
 // PATCH: Update member details or toggle on-shift status
 export async function PATCH(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
     const { id, updates, toggleStatus } = body
@@ -133,6 +147,9 @@ export async function PATCH(request: Request) {
 
 // DELETE: Remove a team member
 export async function DELETE(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get("id")

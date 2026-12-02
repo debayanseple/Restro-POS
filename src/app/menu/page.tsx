@@ -249,7 +249,7 @@ function CustomerMenuContent() {
   }
 
   // Live dynamic menu items loaded from /api/menu and synchronized in realtime
-  const [menuItems, setMenuItems] = useState<MenuItem[]>(MASTER_MENU_CATALOG)
+  const [menuItems, setMenuItems] = useState<MenuItem[]>(isDemoMode ? MASTER_MENU_CATALOG : [])
 
   useEffect(() => {
     let isMounted = true

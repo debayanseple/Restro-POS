@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
-import { readStore, writeStore } from "@/lib/serverless-store"
+import { readStore, writeStore, tenantFile, getRequestRestaurantId } from "@/lib/serverless-store"
+import { requireRole } from "@/lib/server-auth"
 import {
   buildTablesFromFloors,
   DEFAULT_RESTAURANT_SETTINGS,
@@ -10,7 +11,7 @@ import {
 export const dynamic = "force-dynamic"
 
 function getSettings(): RestaurantSettings {
-  const raw = readStore<RestaurantSettings>("settings.json", DEFAULT_RESTAURANT_SETTINGS)
+  const raw = readStore<RestaurantSettings>(tenantFile("settings.json"), DEFAULT_RESTAURANT_SETTINGS)
   const floors = normalizeFloors(raw.floors)
   return {
     ...DEFAULT_RESTAURANT_SETTINGS,
@@ -22,13 +23,15 @@ function getSettings(): RestaurantSettings {
 }
 
 function saveSettings(settings: RestaurantSettings) {
-  writeStore("settings.json", settings)
+  const rid = getRequestRestaurantId()
+  writeStore(tenantFile("settings.json", rid), settings)
   try {
     const tenants = readStore<any[]>("tenants.json", [])
     if (Array.isArray(tenants) && tenants.length > 0) {
+      const targetId = rid === "demo-restaurant-1" ? "ten_nodedr_1" : rid
       let modified = false
       const updatedTenants = tenants.map((t) => {
-        if (t?.id === "ten_nodedr_1") {
+        if (t?.id === targetId) {
           modified = true
           return {
             ...t,
@@ -53,6 +56,9 @@ export async function GET() {
 }
 
 export async function PUT(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
     if (body?.action === "reset") {
@@ -65,8 +71,8 @@ export async function PUT(request: Request) {
         updatedAt: new Date().toISOString(),
       }
       saveSettings(resetValue)
-      const syncedTables = buildTablesFromFloors(floors, readStore<any[]>("tables.json", []))
-      writeStore("tables.json", syncedTables)
+      const syncedTables = buildTablesFromFloors(floors, readStore<any[]>(tenantFile("tables.json"), []))
+      writeStore(tenantFile("tables.json"), syncedTables)
       return NextResponse.json({ success: true, settings: resetValue, tables: syncedTables })
     }
 
@@ -83,9 +89,9 @@ export async function PUT(request: Request) {
     }
     saveSettings(merged)
 
-    const existingTables = readStore<any[]>("tables.json", [])
+    const existingTables = readStore<any[]>(tenantFile("tables.json"), [])
     const syncedTables = buildTablesFromFloors(floors, existingTables)
-    writeStore("tables.json", syncedTables)
+    writeStore(tenantFile("tables.json"), syncedTables)
 
     return NextResponse.json({ success: true, settings: merged, tables: syncedTables })
   } catch (err: any) {
@@ -94,5 +100,8 @@ export async function PUT(request: Request) {
 }
 
 export async function PATCH(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "super-admin"])
+  if (auth.error) return auth.error
+
   return PUT(request)
 }

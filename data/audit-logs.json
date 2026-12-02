@@ -1,5 +1,365 @@
 [
   {
+    "id": "aud_1796125287055_x9z4",
+    "actor": "Super Admin",
+    "action": "Removed Tenant",
+    "target": "Nodedr Bistro",
+    "category": "tenant",
+    "timestamp": "2026-12-01T11:41:27.055Z"
+  },
+  {
+    "id": "aud_1796121510545_w9sa",
+    "actor": "Super Admin",
+    "action": "Removed Tenant",
+    "target": "Deepchakrborty431's Restaurant",
+    "category": "tenant",
+    "timestamp": "2026-12-01T10:38:30.545Z"
+  },
+  {
+    "id": "aud_1796121509353_yrhe",
+    "actor": "Super Admin",
+    "action": "Removed Tenant",
+    "target": "Asd's Restaurant",
+    "category": "tenant",
+    "timestamp": "2026-12-01T10:38:29.353Z"
+  },
+  {
+    "id": "aud_1796118477699_bcjp",
+    "actor": "Account Login",
+    "action": "Provisioned Trial Tenant",
+    "target": "Asd's Restaurant (asd@dfsdf.ghn)",
+    "category": "tenant",
+    "timestamp": "2026-12-01T09:47:57.698Z"
+  },
+  {
+    "id": "aud_1796118447373_ov6h",
+    "actor": "Account Login",
+    "action": "Provisioned Trial Tenant",
+    "target": "Deepchakrborty431's Restaurant (deepchakrborty431@gmail.com)",
+    "category": "tenant",
+    "timestamp": "2026-12-01T09:47:27.371Z"
+  },
+  {
+    "id": "aud_1796118224261_iew3",
+    "actor": "Super Admin",
+    "action": "Marked Demo Lead \"completed\"",
+    "target": "Urban Dhaba",
+    "category": "demo",
+    "timestamp": "2026-12-01T09:43:44.261Z"
+  },
+  {
+    "id": "aud_1796118222526_d0fx",
+    "actor": "Super Admin",
+    "action": "Approved Upgrade to Enterprise",
+    "target": "Urban Dhaba",
+    "category": "subscription",
+    "timestamp": "2026-12-01T09:43:42.526Z"
+  },
+  {
+    "id": "aud_1796118189285_4r8c",
+    "actor": "Debayan Seple",
+    "action": "Requested Upgrade to Enterprise",
+    "target": "Urban Dhaba (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-01T09:43:09.285Z"
+  },
+  {
+    "id": "aud_1796118172661_h3pb",
+    "actor": "Debayan Seple",
+    "action": "Requested Upgrade to Pro",
+    "target": "Urban Dhaba (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-01T09:42:52.661Z"
+  },
+  {
+    "id": "aud_1796118152775_bogy",
+    "actor": "Super Admin",
+    "action": "Changed Plan to Starter",
+    "target": "Mohit DHAVA",
+    "category": "subscription",
+    "timestamp": "2026-12-01T09:42:32.775Z"
+  },
+  {
+    "id": "aud_1796118146963_ztle",
+    "actor": "Super Admin",
+    "action": "Changed Plan to Starter",
+    "target": "Urban Dhaba",
+    "category": "subscription",
+    "timestamp": "2026-12-01T09:42:26.963Z"
+  },
+  {
+    "id": "aud_1796118145335_9g5u",
+    "actor": "Super Admin",
+    "action": "Changed Plan to Pro",
+    "target": "Mohit DHAVA",
+    "category": "subscription",
+    "timestamp": "2026-12-01T09:42:25.335Z"
+  },
+  {
+    "id": "aud_1796116472801_5nbx",
+    "actor": "Super Admin",
+    "action": "Marked Demo Lead \"completed\"",
+    "target": "Mohit DHAVA",
+    "category": "demo",
+    "timestamp": "2026-12-01T09:14:32.801Z"
+  },
+  {
+    "id": "aud_1796116472035_k2up",
+    "actor": "Super Admin",
+    "action": "Marked Demo Lead \"completed\"",
+    "target": "Mohit DHAVA",
+    "category": "demo",
+    "timestamp": "2026-12-01T09:14:32.035Z"
+  },
+  {
+    "id": "aud_1796116470751_iyxw",
+    "actor": "Super Admin",
+    "action": "Approved Upgrade to Enterprise",
+    "target": "Mohit DHAVA",
+    "category": "subscription",
+    "timestamp": "2026-12-01T09:14:30.751Z"
+  },
+  {
+    "id": "aud_1796115131218_bsnr",
+    "actor": "Paulmohit974",
+    "action": "Requested Upgrade to Enterprise",
+    "target": "Mohit DHAVA (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:52:11.218Z"
+  },
+  {
+    "id": "aud_1796115108937_t80n",
+    "actor": "Paulmohit974",
+    "action": "Requested Upgrade to Pro",
+    "target": "Mohit DHAVA (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:51:48.937Z"
+  },
+  {
+    "id": "aud_1796115096443_n1iq",
+    "actor": "Paulmohit974",
+    "action": "Requested Upgrade to Pro",
+    "target": "Mohit DHAVA (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:51:36.443Z"
+  },
+  {
+    "id": "aud_1796115086030_bzn8",
+    "actor": "Super Admin",
+    "action": "Changed Plan to Starter",
+    "target": "Mohit DHAVA",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:51:26.030Z"
+  },
+  {
+    "id": "aud_1796115048139_l30r",
+    "actor": "Super Admin",
+    "action": "Approved Upgrade to Pro",
+    "target": "Mohit DHAVA",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:50:48.139Z"
+  },
+  {
+    "id": "aud_1796115031346_euag",
+    "actor": "Paulmohit974",
+    "action": "Requested Upgrade to Pro",
+    "target": "Mohit DHAVA (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:50:31.346Z"
+  },
+  {
+    "id": "aud_1796114962792_t0lp",
+    "actor": "Super Admin",
+    "action": "Updated Status to Active",
+    "target": "Mohit DHAVA",
+    "category": "tenant",
+    "timestamp": "2026-12-01T08:49:22.792Z"
+  },
+  {
+    "id": "aud_1796114806865_vswm",
+    "actor": "Self-Serve Signup",
+    "action": "New Signup (Pending Review)",
+    "target": "Mohit DHAVA (paulmohit974@gmail.com)",
+    "category": "tenant",
+    "timestamp": "2026-12-01T08:46:46.864Z"
+  },
+  {
+    "id": "aud_1796114766207_nwbz",
+    "actor": "Super Admin",
+    "action": "Removed Tenant",
+    "target": "Mohit Da Dhaba",
+    "category": "tenant",
+    "timestamp": "2026-12-01T08:46:06.207Z"
+  },
+  {
+    "id": "aud_1796113861822_rtoc",
+    "actor": "Self-Serve Signup",
+    "action": "Provisioned Trial Tenant",
+    "target": "Mohit Da Dhaba (paulmohit974@gmail.com)",
+    "category": "tenant",
+    "timestamp": "2026-12-01T08:31:01.820Z"
+  },
+  {
+    "id": "aud_1796113673742_ox82",
+    "actor": "Super Admin",
+    "action": "Approved Upgrade to Enterprise",
+    "target": "Urban Dhaba",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:27:53.742Z"
+  },
+  {
+    "id": "aud_1796113653471_io5s",
+    "actor": "Debayan Seple",
+    "action": "Requested Upgrade to Enterprise",
+    "target": "Urban Dhaba (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:27:33.471Z"
+  },
+  {
+    "id": "aud_1796113621895_kbz7",
+    "actor": "Super Admin",
+    "action": "Changed Plan to Starter",
+    "target": "Urban Dhaba",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:27:01.895Z"
+  },
+  {
+    "id": "aud_1796113575569_byd6",
+    "actor": "Super Admin",
+    "action": "Changed Plan to Pro",
+    "target": "Urban Dhaba",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:26:15.569Z"
+  },
+  {
+    "id": "aud_1796113203374_kylm",
+    "actor": "Super Admin",
+    "action": "Approved Upgrade to Enterprise",
+    "target": "Urban Dhaba",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:20:03.374Z"
+  },
+  {
+    "id": "aud_1796113184519_wm6k",
+    "actor": "Debayan Seple",
+    "action": "Requested Upgrade to Enterprise",
+    "target": "Urban Dhaba (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:19:44.519Z"
+  },
+  {
+    "id": "aud_1796113160667_4diu",
+    "actor": "Super Admin",
+    "action": "Updated Status to Active",
+    "target": "Urban Dhaba",
+    "category": "tenant",
+    "timestamp": "2026-12-01T08:19:20.667Z"
+  },
+  {
+    "id": "aud_1796113159625_lcuz",
+    "actor": "Super Admin",
+    "action": "Changed Plan to Starter",
+    "target": "Urban Dhaba",
+    "category": "subscription",
+    "timestamp": "2026-12-01T08:19:19.625Z"
+  },
+  {
+    "id": "aud_1796110482817_e2kw",
+    "actor": "Super Admin",
+    "action": "Updated Status to Suspended",
+    "target": "Urban Dhaba",
+    "category": "tenant",
+    "timestamp": "2026-12-01T07:34:42.817Z"
+  },
+  {
+    "id": "aud_1796108708981_fb9d",
+    "actor": "Super Admin",
+    "action": "Approved Upgrade to Pro",
+    "target": "Urban Dhaba",
+    "category": "subscription",
+    "timestamp": "2026-12-01T07:05:08.981Z"
+  },
+  {
+    "id": "aud_1796108690586_v3kt",
+    "actor": "Debayan Seple",
+    "action": "Requested Upgrade to Pro",
+    "target": "Urban Dhaba (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-01T07:04:50.586Z"
+  },
+  {
+    "id": "aud_1796108647187_81gi",
+    "actor": "Super Admin",
+    "action": "Marked Demo Lead \"completed\"",
+    "target": "Urban Dhaba",
+    "category": "demo",
+    "timestamp": "2026-12-01T07:04:07.187Z"
+  },
+  {
+    "id": "aud_1796108646381_mrba",
+    "actor": "Super Admin",
+    "action": "Marked Demo Lead \"completed\"",
+    "target": "Urban Dhaba",
+    "category": "demo",
+    "timestamp": "2026-12-01T07:04:06.381Z"
+  },
+  {
+    "id": "aud_1796107980818_6swe",
+    "actor": "Debayan Seple",
+    "action": "Requested Upgrade to Enterprise",
+    "target": "Urban Dhaba (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-01T06:53:00.818Z"
+  },
+  {
+    "id": "aud_1796107967289_lwnf",
+    "actor": "Super Admin",
+    "action": "Updated Status to Active",
+    "target": "Urban Dhaba",
+    "category": "tenant",
+    "timestamp": "2026-12-01T06:52:47.289Z"
+  },
+  {
+    "id": "aud_1796107904419_sgve",
+    "actor": "Debayan Seple",
+    "action": "Requested Upgrade to Pro",
+    "target": "Urban Dhaba (Current: Starter)",
+    "category": "subscription",
+    "timestamp": "2026-12-01T06:51:44.419Z"
+  },
+  {
+    "id": "aud_1796106454607_b4nb",
+    "actor": "Account Login",
+    "action": "Provisioned Trial Tenant",
+    "target": "Debayan Seple's Restaurant (debayan.seple@gmail.com)",
+    "category": "tenant",
+    "timestamp": "2026-12-01T06:27:34.605Z"
+  },
+  {
+    "id": "aud_1796104444564_s3w3",
+    "actor": "Super Admin",
+    "action": "Removed Tenant",
+    "target": "Bella Italia Trattoria",
+    "category": "tenant",
+    "timestamp": "2026-12-01T05:54:04.564Z"
+  },
+  {
+    "id": "aud_1796104443683_25hk",
+    "actor": "Super Admin",
+    "action": "Removed Tenant",
+    "target": "Tokyo Ramen Bar",
+    "category": "tenant",
+    "timestamp": "2026-12-01T05:54:03.683Z"
+  },
+  {
+    "id": "aud_1796104442791_lmps",
+    "actor": "Super Admin",
+    "action": "Removed Tenant",
+    "target": "Downtown Smokehouse",
+    "category": "tenant",
+    "timestamp": "2026-12-01T05:54:02.791Z"
+  },
+  {
     "id": "aud_1795862954829_lsi1",
     "actor": "Super Admin",
     "action": "Updated Status to Suspended",

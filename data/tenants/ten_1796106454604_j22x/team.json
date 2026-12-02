@@ -1,0 +1,18 @@
+[
+  {
+    "id": "staff_1796118329956",
+    "name": "Debayan Chakraborty",
+    "email": "deepchakraborty431@gmail.com",
+    "role": "pos-kitchen",
+    "roleLabel": "Chef / Kitchen Cook",
+    "department": "Kitchen & Bar",
+    "station": "Kitchen Display Queue (KDS Rail)",
+    "phone": "+918001316145",
+    "pin": "5193",
+    "status": "active",
+    "shift": "Morning (7 AM - 3 PM)",
+    "joinedDate": "2026-12-01",
+    "lastActive": "Just added",
+    "avatarColor": "bg-amber-600"
+  }
+]

@@ -115,6 +115,21 @@ export default function PosLogin() {
             const posRole = userRole.startsWith("pos-") ? userRole.replace("pos-", "") : null
             setCookiesAndRedirect(userRole, posRole)
             return
+          } else if (signInErr) {
+            const isBuiltInDemo = [
+              "admin@nodedrbistro.in",
+              "hello@nodedrbistro.in",
+              "orders@nodedrbistro.in",
+              "kitchen@nodedrbistro.in",
+              "reception@nodedrbistro.in",
+              "superadmin@restropos.in",
+              "superadmin@platform.com",
+            ].includes(email.trim().toLowerCase())
+            if (!isBuiltInDemo) {
+              setError(signInErr.message || "Invalid email or password.")
+              setLoading(false)
+              return
+            }
           }
         }
       } catch (err: unknown) {
