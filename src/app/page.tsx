@@ -360,29 +360,6 @@ export default function LandingPage() {
             : "bg-[#F7F5F0] border-b border-[#E5E1D9]"
         }`}
       >
-        {/* Top Session Bar (if logged in) */}
-        {mounted && activeSessionRole ? (
-          <div className="bg-[#E9E3D8] border-b border-[#E5E1D9]/70 px-4 py-1.5 text-xs flex items-center justify-between text-[#20252B]">
-            <div className="flex items-center gap-2 max-w-7xl mx-auto w-full">
-              <span className="flex h-2 w-2 relative">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-600 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-600"></span>
-              </span>
-              <span className="text-[#20252B]">
-                Active session: <strong className="font-semibold capitalize">{activeSessionRole.replace("pos-", "POS ")}</strong>
-              </span>
-              <div className="ml-auto flex items-center gap-3">
-                <Link
-                  href="/restaurant-admin"
-                  className="inline-flex items-center gap-1 font-semibold text-[#C46B4E] hover:text-[#B25C40] transition"
-                >
-                  Go to Workspace <ArrowRight className="w-3.5 h-3.5" />
-                </Link>
-              </div>
-            </div>
-          </div>
-        ) : null}
-
         {/* Main Navigation Bar */}
         <header className="transition-all duration-200">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between gap-4">

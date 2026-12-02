@@ -453,6 +453,35 @@ function RestaurantAdminContent() {
       tab: string
     }>
   >([])
+  const [seenSuperAdminNotifIds, setSeenSuperAdminNotifIds] = useState<string[]>([])
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    try {
+      const saved = localStorage.getItem("restro_superadmin_seen_notifs")
+      if (saved) {
+        const parsed = JSON.parse(saved)
+        if (Array.isArray(parsed)) setSeenSuperAdminNotifIds(parsed)
+      }
+    } catch {}
+  }, [])
+
+  const markSuperAdminNotificationsRead = (ids?: string[]) => {
+    const targetIds = ids || superAdminNotifications.map((n) => n.id)
+    if (targetIds.length === 0) return
+    setSeenSuperAdminNotifIds((prev) => {
+      const merged = Array.from(new Set([...prev, ...targetIds]))
+      try {
+        localStorage.setItem("restro_superadmin_seen_notifs", JSON.stringify(merged))
+      } catch {}
+      return merged
+    })
+  }
+
+  const unreadSuperAdminCount = useMemo(
+    () => superAdminNotifications.filter((n) => !seenSuperAdminNotifIds.includes(n.id)).length,
+    [superAdminNotifications, seenSuperAdminNotifIds]
+  )
 
   useEffect(() => {
     if (userType !== "super-admin") return
@@ -3809,22 +3838,28 @@ function RestaurantAdminContent() {
               <div className="relative" ref={serviceDropdownRef}>
                 <button
                   type="button"
-                  onClick={() => setShowServiceDropdown((prev) => !prev)}
+                  onClick={() => {
+                    const next = !showServiceDropdown
+                    setShowServiceDropdown(next)
+                    if (next && userType === "super-admin") {
+                      markSuperAdminNotificationsRead()
+                    }
+                  }}
                   className={`w-8 h-8 rounded-lg flex items-center justify-center transition cursor-pointer ${
                     isDarkMode
                       ? "text-slate-300 hover:text-white hover:bg-[#1a1c24]"
                       : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
                   }`}
-                  title="Table Service Queue"
+                  title={userType === "super-admin" ? "Platform Notifications" : "Table Service Queue"}
                 >
                   <Bell className="w-4 h-4" />
                 </button>
                 {(userType === "super-admin"
-                  ? superAdminNotifications.length
+                  ? unreadSuperAdminCount
                   : pendingServiceRequests.length) > 0 && (
                   <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#C46B4E] text-white text-[10px] font-bold flex items-center justify-center animate-pulse">
                     {userType === "super-admin"
-                      ? superAdminNotifications.length
+                      ? unreadSuperAdminCount
                       : pendingServiceRequests.length}
                   </span>
                 )}
@@ -3856,11 +3891,11 @@ function RestaurantAdminContent() {
                             : "Table Service Queue"}
                         </h4>
                         {(userType === "super-admin"
-                          ? superAdminNotifications.length
+                          ? unreadSuperAdminCount
                           : pendingServiceRequests.length) > 0 && (
                           <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-[#C46B4E] text-white">
                             {userType === "super-admin"
-                              ? superAdminNotifications.length
+                              ? unreadSuperAdminCount
                               : pendingServiceRequests.length}
                           </span>
                         )}
