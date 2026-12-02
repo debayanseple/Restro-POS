@@ -1,5 +1,13 @@
 [
   {
+    "id": "aud_1796205815710_0cr6",
+    "actor": "Self-Serve Signup",
+    "action": "New Signup (Pending Review)",
+    "target": "mohit daba (mohitpaul.dev@gmail.com)",
+    "category": "tenant",
+    "timestamp": "2026-12-02T10:03:35.698Z"
+  },
+  {
     "id": "aud_1796125287055_x9z4",
     "actor": "Super Admin",
     "action": "Removed Tenant",

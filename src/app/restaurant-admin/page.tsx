@@ -3411,63 +3411,6 @@ function RestaurantAdminContent() {
         </div>
       )}
 
-<<<<<<< HEAD
-=======
-      {/* Top Production Status Bar */}
-      <div
-        className={`sticky top-0 z-40 px-4 py-1.5 text-xs font-medium flex items-center justify-between border-b shrink-0 ${
-          isDarkMode
-            ? "bg-[#141620] border-[#202330] text-slate-300"
-            : "bg-slate-100 border-slate-200 text-slate-700"
-        }`}
-      >
-        <div className="flex items-center gap-2.5">
-          <span
-            className={`w-2 h-2 rounded-full animate-pulse ${
-              isDarkMode ? "bg-blue-400" : "bg-[#C46B4E]"
-            }`}
-          />
-          <span className={`font-semibold ${isDarkMode ? "text-white" : "text-slate-900"}`}>
-            {userType === "super-admin" ? "Restro POS Platform" : restaurantSettings.restaurantName}
-          </span>
-          <span className={isDarkMode ? "text-slate-500" : "text-slate-400"}>•</span>
-          <span className={isDarkMode ? "text-slate-400" : "text-slate-600"}>
-            {userType === "super-admin" ? "Super Admin" : restaurantSettings.outletName}
-          </span>
-        </div>
-        <div className="flex items-center gap-3 text-xs">
-          <span
-            className={`px-2.5 py-0.5 rounded-md text-[11px] font-semibold border ${
-              userType === "super-admin"
-                ? isDarkMode
-                  ? "bg-red-500/20 text-red-300 border-red-500/30"
-                  : "bg-red-100 text-red-800 border-red-200"
-                : userType === "restaurant-admin"
-                ? isDarkMode
-                  ? "bg-[#C46B4E]/15 text-[#E8C2B5] border-[#C46B4E]/30"
-                  : "bg-[#E9E3D8] text-[#20252B] border-[#D8CFC0]"
-                : isDarkMode
-                ? "bg-amber-500/20 text-amber-300 border-amber-500/30"
-                : "bg-[#20252B] text-white border-[#20252B]"
-            }`}
-          >
-            {userType === "super-admin"
-              ? "Super Admin Mode"
-              : userType === "restaurant-admin"
-              ? "Restaurant Management Mode"
-              : `POS Station: ${posRole.toUpperCase()}`}
-          </span>
-          <button
-            onClick={handleSignOut}
-            className="text-slate-400 hover:text-red-400 flex items-center gap-1 transition text-xs cursor-pointer ml-1"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Sign Out</span>
-          </button>
-        </div>
-      </div>
-
->>>>>>> 1f57e11f50f7ad35a66ef99b5b067d17525fcd35
       <div className="flex-1 flex overflow-hidden relative">
         {/* Mobile drawer backdrop */}
         {sidebarOpen && (
