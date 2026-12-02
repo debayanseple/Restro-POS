@@ -25,6 +25,15 @@ interface TableQrModalProps {
   onClose: () => void
 }
 
+function escapeHtml(value: string): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+}
+
 export function TableQrModal({ table, onClose }: TableQrModalProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string>("")
   const [copied, setCopied] = useState(false)
@@ -77,11 +86,12 @@ export function TableQrModal({ table, onClose }: TableQrModalProps) {
     const printWindow = window.open("", "_blank")
     if (!printWindow) return
 
+    const safeName = escapeHtml(table.name)
     printWindow.document.write(`
       <!DOCTYPE html>
       <html>
         <head>
-          <title>${table.name} — QR Menu Stand Card</title>
+          <title>${safeName} — QR Menu Stand Card</title>
           <style>
             @page { size: auto; margin: 15mm; }
             body {
@@ -351,17 +361,18 @@ export function AllTablesQrModal({ tables, onClose }: AllTablesQrModalProps) {
 
     const cardsHtml = tables
       .map((t) => {
+        const safeTableName = escapeHtml(t.name)
         const qr = qrMap[t.name] || ""
         const url = `${origin}/menu?table=${encodeURIComponent(t.name)}`
         return `
           <div class="tent-card">
             <div class="tent-brand">RESTRO POS • DINE IN</div>
             <div class="tent-outlet">Downtown Main Outlet</div>
-            <div class="tent-table">${t.name.toUpperCase()}</div>
+            <div class="tent-table">${safeTableName.toUpperCase()}</div>
             <img src="${qr}" class="tent-qr" />
             <div class="tent-title">Scan Camera to Order</div>
             <div class="tent-sub">Order directly from your phone.</div>
-            <div class="tent-url">${url}</div>
+            <div class="tent-url">${escapeHtml(url)}</div>
           </div>
         `
       })

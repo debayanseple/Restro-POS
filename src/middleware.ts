@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server"
 import type { NextRequest } from "next/server"
 import { updateSession } from "@/utils/supabase/middleware"
+import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/session-token"
 
 export async function middleware(request: NextRequest) {
-  const { pathname } = request.nextUrl
+  const { pathname, searchParams } = request.nextUrl
 
   // Allow static assets, images, API
   if (
@@ -29,15 +30,28 @@ export async function middleware(request: NextRequest) {
     return response
   }
 
-  const userRole = request.cookies.get("user_role")?.value
-  const posRole = request.cookies.get("pos_role")?.value
+  const sessionToken = request.cookies.get(SESSION_COOKIE_NAME)?.value
+  const verifiedSession = await verifySessionToken(sessionToken)
 
-  // Block unauthenticated access to any protected application route
-  if (!userRole) {
+  // Block unauthenticated or cookie-spoofed access to any protected route
+  if (!verifiedSession) {
     const loginUrl = request.nextUrl.clone()
     loginUrl.pathname = pathname.startsWith("/pos") ? "/pos/login" : "/restaurant-admin/login"
     loginUrl.search = ""
     return NextResponse.redirect(loginUrl)
+  }
+
+  // Prevent non-super-admin users from accessing super-admin routes via URL manipulation
+  const requestedRole = searchParams.get("role")
+  if (
+    (pathname === "/super-admin" || requestedRole === "super-admin") &&
+    verifiedSession.role !== "super-admin"
+  ) {
+    const safeUrl = request.nextUrl.clone()
+    safeUrl.pathname = "/restaurant-admin"
+    safeUrl.searchParams.set("role", verifiedSession.role)
+    safeUrl.searchParams.set("tab", "dashboard")
+    return NextResponse.redirect(safeUrl)
   }
 
   // Map individual module routes into unified portal tabs

@@ -21,7 +21,23 @@ import {
   Ban,
   Play,
   ArrowUpRight,
+  Clock,
 } from "lucide-react"
+
+function formatTimestamp(iso?: string): string {
+  if (!iso) return "—"
+  const d = new Date(iso)
+  if (isNaN(d.getTime())) return "—"
+  return d.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  })
+}
 import type {
   AuditLogEntry,
   PlanTier,
@@ -102,12 +118,34 @@ export function SuperAdminPortal({
   // Computed metrics
   const activeCount = tenants.filter((t) => t.status === "Active").length
   const trialCount = tenants.filter((t) => t.status === "Trial").length
+  const pendingReviewCount = tenants.filter((t) => t.status === "Pending Review").length
   const suspendedCount = tenants.filter((t) => t.status === "Suspended").length
   const totalOutlets = tenants.reduce((s, t) => s + (Number(t.outlets) || 1), 0)
   const totalMrr = tenants
     .filter((t) => t.status === "Active")
     .reduce((s, t) => s + (Number(t.monthlyPrice) || 0), 0)
-  const newLeadsCount = demoRequests.filter((r) => r.status === "new").length
+  const upgradeRequests = useMemo(
+    () =>
+      demoRequests.filter(
+        (r: any) =>
+          String(r.id || "").startsWith("upg_") ||
+          Boolean(r.requestedPlan) ||
+          String(r.restaurantType || "").startsWith("Plan Upgrade")
+      ),
+    [demoRequests]
+  )
+  const regularDemoRequests = useMemo(
+    () =>
+      demoRequests.filter(
+        (r: any) =>
+          !String(r.id || "").startsWith("upg_") &&
+          !r.requestedPlan &&
+          !String(r.restaurantType || "").startsWith("Plan Upgrade")
+      ),
+    [demoRequests]
+  )
+  const pendingUpgradeCount = upgradeRequests.filter((r) => r.status !== "completed").length
+  const newLeadsCount = regularDemoRequests.filter((r) => r.status === "new").length
 
   const filteredTenants = useMemo(() => {
     const q = tenantSearch.toLowerCase().trim()
@@ -276,7 +314,7 @@ export function SuperAdminPortal({
               <span className="text-xs font-semibold uppercase text-slate-400">Total Restaurants</span>
               <div className={`text-3xl font-bold mt-2 ${textMain}`}>{tenants.length}</div>
               <span className="text-xs text-blue-500 mt-1 block">
-                {activeCount} Active · {trialCount} Trial · {suspendedCount} Suspended
+                {activeCount} Active · {pendingReviewCount} Pending · {trialCount} Trial · {suspendedCount} Suspended
               </span>
             </div>
             <div className={`p-5 rounded-2xl border ${cardClass}`}>
@@ -336,6 +374,7 @@ export function SuperAdminPortal({
                   className={`px-2.5 py-1.5 rounded-lg border text-xs focus:outline-none ${inputClass}`}
                 >
                   <option value="All">All Statuses</option>
+                  <option value="Pending Review">Pending Review</option>
                   <option value="Active">Active</option>
                   <option value="Trial">Trial</option>
                   <option value="Suspended">Suspended</option>
@@ -361,6 +400,8 @@ export function SuperAdminPortal({
                           className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${
                             t.status === "Active"
                               ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                              : t.status === "Pending Review"
+                              ? "bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30"
                               : t.status === "Trial"
                               ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30"
                               : "bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30"
@@ -379,6 +420,15 @@ export function SuperAdminPortal({
                           <>
                             <span>•</span>
                             <span>{t.email}</span>
+                          </>
+                        )}
+                        {t.createdAt && (
+                          <>
+                            <span>•</span>
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              {formatTimestamp(t.createdAt)}
+                            </span>
                           </>
                         )}
                       </div>
@@ -420,7 +470,7 @@ export function SuperAdminPortal({
                           className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1 cursor-pointer transition"
                         >
                           <Play className="w-3 h-3" />
-                          <span>Activate</span>
+                          <span>{t.status === "Pending Review" ? "Approve" : "Activate"}</span>
                         </button>
                       ) : (
                         <button
@@ -456,6 +506,110 @@ export function SuperAdminPortal({
             )}
           </div>
 
+          {/* Plan Upgrade Requests from Tenants */}
+          {upgradeRequests.length > 0 && (
+            <div className={`rounded-2xl p-5 space-y-4 border ${cardClass}`}>
+              <div className="flex items-center justify-between">
+                <h3 className={`font-bold text-sm flex items-center gap-2 ${textMain}`}>
+                  <CreditCard className="w-4 h-4 text-[#C46B4E]" />
+                  <span>Tenant Plan Upgrade Requests</span>
+                  {pendingUpgradeCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#C46B4E] text-white text-[10px] font-bold">
+                      {pendingUpgradeCount} Pending
+                    </span>
+                  )}
+                </h3>
+              </div>
+              <div className="space-y-2.5">
+                {upgradeRequests.map((req: any) => {
+                  const targetPlan: PlanTier =
+                    req.requestedPlan ||
+                    (String(req.restaurantType || "").includes("Enterprise") ? "Enterprise" : "Pro")
+                  const isCompleted = req.status === "completed"
+                  return (
+                    <div
+                      key={req.id}
+                      className={`p-4 rounded-xl border flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs ${subCardClass}`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`font-bold text-sm ${textMain}`}>
+                            {req.restaurantName}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-[#C46B4E]/15 text-[#C46B4E] font-bold text-[10px]">
+                            Upgrade → {targetPlan}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full border ${
+                              isCompleted
+                                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
+                                : "bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30"
+                            }`}
+                          >
+                            {isCompleted ? "Approved" : "Pending"}
+                          </span>
+                        </div>
+                        <div className={`text-[11px] flex flex-wrap items-center gap-2 ${textMuted}`}>
+                          <span>{req.name}</span>
+                          {req.email && (
+                            <>
+                              <span>•</span>
+                              <span>{req.email}</span>
+                            </>
+                          )}
+                          {req.notes && (
+                            <>
+                              <span>•</span>
+                              <span>{req.notes}</span>
+                            </>
+                          )}
+                          <span>•</span>
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            {formatTimestamp(req.createdAt)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {!isCompleted && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              postSuperAdminAction({
+                                action: "approve_upgrade",
+                                id: req.id,
+                                tenantId: req.tenantId,
+                                requestedPlan: targetPlan,
+                              })
+                            }
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5 cursor-pointer transition"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Approve & Upgrade to {targetPlan}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              postSuperAdminAction({
+                                action: "update_demo_request",
+                                id: req.id,
+                                status: "completed",
+                              })
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${inputClass}`}
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Incoming Demo Requests from Landing Page */}
           <div className={`rounded-2xl p-5 space-y-4 border ${cardClass}`}>
             <div className="flex items-center justify-between">
@@ -470,13 +624,13 @@ export function SuperAdminPortal({
               </h3>
             </div>
 
-            {demoRequests.length === 0 ? (
+            {regularDemoRequests.length === 0 ? (
               <div className={`p-6 rounded-xl border border-dashed text-center text-xs ${textMuted}`}>
                 No demo bookings yet. Requests submitted from the landing page appear here.
               </div>
             ) : (
               <div className="space-y-2.5">
-                {demoRequests.map((req) => (
+                {regularDemoRequests.map((req) => (
                   <div
                     key={req.id}
                     className={`p-4 rounded-xl border flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs ${subCardClass}`}
@@ -510,6 +664,10 @@ export function SuperAdminPortal({
                         )}
                         <span>{req.restaurantType}</span>
                         <span>Slot: {req.preferredSlot}</span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {formatTimestamp(req.createdAt)}
+                        </span>
                       </div>
                     </div>
 
@@ -842,8 +1000,9 @@ export function SuperAdminPortal({
                       </div>
                     </div>
                   </div>
-                  <span className={`text-[11px] shrink-0 ${textMuted}`}>
-                    {new Date(log.timestamp).toLocaleString("en-IN")}
+                  <span className={`text-[11px] shrink-0 inline-flex items-center gap-1 ${textMuted}`}>
+                    <Clock className="w-3 h-3" />
+                    {formatTimestamp(log.timestamp)}
                   </span>
                 </div>
               ))}

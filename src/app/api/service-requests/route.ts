@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
-import { readStore, writeStore } from "@/lib/serverless-store"
+import { readStore, writeStore, tenantFile, getRequestRestaurantId } from "@/lib/serverless-store"
+import { requireRole } from "@/lib/server-auth"
 
 export const dynamic = "force-dynamic"
 
@@ -41,11 +42,13 @@ const DEFAULT_SERVICE_REQUESTS: ServiceRequest[] = [
 ]
 
 function getServiceRequests(): ServiceRequest[] {
-  return readStore<ServiceRequest[]>("service-requests.json", DEFAULT_SERVICE_REQUESTS)
+  const rid = getRequestRestaurantId()
+  const fallback = rid === "demo-restaurant-1" ? DEFAULT_SERVICE_REQUESTS : []
+  return readStore<ServiceRequest[]>(tenantFile("service-requests.json", rid), fallback)
 }
 
 function saveServiceRequests(requests: ServiceRequest[]) {
-  writeStore("service-requests.json", requests)
+  writeStore(tenantFile("service-requests.json"), requests)
 }
 
 function parseTableNumber(tableStr: string): number {
@@ -55,6 +58,9 @@ function parseTableNumber(tableStr: string): number {
 
 // GET: Return all service requests
 export async function GET() {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   const requests = getServiceRequests()
   return NextResponse.json({ success: true, requests })
 }
@@ -126,6 +132,9 @@ export async function POST(request: Request) {
 
 // PATCH: Clear / Resolve a service request
 export async function PATCH(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
     const { id, status, clearedBy, clearAllTable } = body
@@ -175,6 +184,9 @@ export async function PATCH(request: Request) {
 
 // DELETE: Delete a request or clear all resolved
 export async function DELETE(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get("id")

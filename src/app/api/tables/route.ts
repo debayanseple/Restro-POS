@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
-import { readStore, writeStore } from "@/lib/serverless-store"
+import { readStore, writeStore, tenantFile } from "@/lib/serverless-store"
+import { requireRole } from "@/lib/server-auth"
 import {
   buildTablesFromFloors,
   DEFAULT_RESTAURANT_SETTINGS,
@@ -12,14 +13,14 @@ export const dynamic = "force-dynamic"
 const DEFAULT_TABLES = buildTablesFromFloors(DEFAULT_RESTAURANT_SETTINGS.floors, [])
 
 function getConfiguredFloors() {
-  const settings = readStore<RestaurantSettings>("settings.json", DEFAULT_RESTAURANT_SETTINGS)
+  const settings = readStore<RestaurantSettings>(tenantFile("settings.json"), DEFAULT_RESTAURANT_SETTINGS)
   return normalizeFloors(settings?.floors)
 }
 
 function getTables(): any[] {
   const floors = getConfiguredFloors()
   const expectedCount = floors.reduce((sum, f) => sum + f.tableCount, 0)
-  const stored = readStore<any[]>("tables.json", DEFAULT_TABLES)
+  const stored = readStore<any[]>(tenantFile("tables.json"), DEFAULT_TABLES)
   const needsSync =
     !Array.isArray(stored) ||
     stored.length !== expectedCount ||
@@ -27,14 +28,14 @@ function getTables(): any[] {
 
   if (needsSync) {
     const synced = buildTablesFromFloors(floors, Array.isArray(stored) ? stored : [])
-    writeStore("tables.json", synced)
+    writeStore(tenantFile("tables.json"), synced)
     return synced
   }
   return stored
 }
 
 function saveTables(tables: any[]) {
-  writeStore("tables.json", tables)
+  writeStore(tenantFile("tables.json"), tables)
 }
 
 export async function GET() {
@@ -44,6 +45,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
     const { table_id, status, isOpen, action, sentBill } = body
@@ -102,7 +106,7 @@ export async function POST(request: Request) {
     // so they remain in Order History while never appearing in future bills for this table.
     if (clearedTargets.length > 0) {
       try {
-        const savedOrders = readStore<any[]>("orders.json", [])
+        const savedOrders = readStore<any[]>(tenantFile("orders.json"), [])
         if (Array.isArray(savedOrders) && savedOrders.length > 0) {
           let ordersModified = false
           const updatedOrders = savedOrders.map((o) => {
@@ -141,7 +145,7 @@ export async function POST(request: Request) {
             }
           })
           if (ordersModified) {
-            writeStore("orders.json", updatedOrders)
+            writeStore(tenantFile("orders.json"), updatedOrders)
           }
         }
       } catch (err) {
@@ -150,7 +154,7 @@ export async function POST(request: Request) {
 
       // Also resolve pending table assistance calls for the cleared table
       try {
-        const savedReqs = readStore<any[]>("service-requests.json", [])
+        const savedReqs = readStore<any[]>(tenantFile("service-requests.json"), [])
         if (Array.isArray(savedReqs) && savedReqs.length > 0) {
           let reqsModified = false
           const clearedIds = new Set(clearedTargets.map((t) => t.id))
@@ -162,7 +166,7 @@ export async function POST(request: Request) {
             return req
           })
           if (reqsModified) {
-            writeStore("service-requests.json", updatedReqs)
+            writeStore(tenantFile("service-requests.json"), updatedReqs)
           }
         }
       } catch (err) {

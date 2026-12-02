@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { MASTER_MENU_CATALOG, MENU_IMAGE_MAP, MenuItem } from "@/lib/menu-catalog"
-import { readStore, writeStore } from "@/lib/serverless-store"
+import { readStore, writeStore, tenantFile, getRequestRestaurantId } from "@/lib/serverless-store"
+import { requireRole } from "@/lib/server-auth"
 
 export const dynamic = "force-dynamic"
 
@@ -29,12 +30,14 @@ function getInitialMenu(): MenuItem[] {
 }
 
 function getMenuItems(): MenuItem[] {
-  const stored = readStore<MenuItem[]>("menu.json", getInitialMenu())
+  const rid = getRequestRestaurantId()
+  const fallback = rid === "demo-restaurant-1" ? getInitialMenu() : []
+  const stored = readStore<MenuItem[]>(tenantFile("menu.json", rid), fallback)
   return stored.map((item) => enrichMenuItem(item))
 }
 
 function saveMenuItems(items: MenuItem[]) {
-  writeStore("menu.json", items)
+  writeStore(tenantFile("menu.json"), items)
 }
 
 function sortMenuItems(items: MenuItem[]): MenuItem[] {
@@ -53,6 +56,9 @@ export async function GET() {
 
 // POST: Add a new item or replace items list
 export async function POST(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
 
@@ -103,6 +109,9 @@ export async function POST(request: Request) {
 
 // PATCH: Update item status (e.g. toggle isAvailable) or update fields
 export async function PATCH(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
     const { id, isAvailable, ...rest } = body
@@ -166,6 +175,9 @@ export async function PATCH(request: Request) {
 
 // DELETE: Remove item by id
 export async function DELETE(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     let id: string | null = null
 

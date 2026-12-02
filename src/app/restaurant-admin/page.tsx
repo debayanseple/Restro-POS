@@ -17,6 +17,12 @@ import {
   DEFAULT_RESTAURANT_SETTINGS,
   FloorConfig,
 } from "@/lib/restaurant-settings"
+import {
+  canAccessTab,
+  getRequiredPlanForTab,
+  SubscriptionPlanTier,
+  TAB_DISPLAY_NAMES,
+} from "@/lib/plan-entitlements"
 import { PortalShellSkeleton, SectionContentSkeleton } from "@/components/ui/skeleton"
 import {
   playBellAndSpeak,
@@ -103,6 +109,7 @@ import {
   ExternalLink,
   UserPlus,
   Power,
+  Lock,
 } from "lucide-react"
 
 // Types for Order data from Supabase
@@ -425,6 +432,168 @@ function RestaurantAdminContent() {
   // Live orders acceptance setting
   const [isAcceptingOrders, setIsAcceptingOrders] = useState<boolean | null>(null)
 
+  // Tenant subscription plan state
+  const [tenantPlan, setTenantPlan] = useState<SubscriptionPlanTier>("Starter")
+  const [tenantPlanStatus, setTenantPlanStatus] = useState<string>("Active")
+  const [planPrices, setPlanPrices] = useState<Record<SubscriptionPlanTier, number>>({
+    Starter: 3999,
+    Pro: 7999,
+    Enterprise: 14999,
+  })
+  const [upgradeRequestedMsg, setUpgradeRequestedMsg] = useState<string | null>(null)
+  const [requestedUpgradePlan, setRequestedUpgradePlan] = useState<SubscriptionPlanTier | null>(null)
+  const [isRequestingUpgrade, setIsRequestingUpgrade] = useState(false)
+  const [superAdminNotifications, setSuperAdminNotifications] = useState<
+    Array<{
+      id: string
+      kind: "signup" | "upgrade" | "demo"
+      title: string
+      subtitle: string
+      timestamp: string
+      tab: string
+    }>
+  >([])
+
+  useEffect(() => {
+    if (userType !== "super-admin") return
+    let active = true
+    const fetchSuperAdminAlerts = () => {
+      fetch("/api/super-admin")
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!active || !data) return
+          const alerts: Array<{
+            id: string
+            kind: "signup" | "upgrade" | "demo"
+            title: string
+            subtitle: string
+            timestamp: string
+            tab: string
+          }> = []
+
+          if (Array.isArray(data.tenants)) {
+            for (const t of data.tenants) {
+              if (t.status === "Pending Review") {
+                alerts.push({
+                  id: `notif_sig_${t.id}`,
+                  kind: "signup",
+                  title: "New Restaurant Signup",
+                  subtitle: `${t.name} · ${t.plan} Plan (${t.email || t.ownerName})`,
+                  timestamp: t.createdAt,
+                  tab: "tenants",
+                })
+              }
+            }
+          }
+
+          if (Array.isArray(data.demoRequests)) {
+            for (const r of data.demoRequests) {
+              const isUpgrade =
+                String(r.id || "").startsWith("upg_") ||
+                Boolean(r.requestedPlan) ||
+                String(r.restaurantType || "").startsWith("Plan Upgrade")
+              if (isUpgrade && r.status !== "completed") {
+                alerts.push({
+                  id: `notif_upg_${r.id}`,
+                  kind: "upgrade",
+                  title: r.restaurantType || "Plan Upgrade Request",
+                  subtitle: `${r.restaurantName} · ${r.email || r.name}`,
+                  timestamp: r.createdAt,
+                  tab: "tenants",
+                })
+              } else if (!isUpgrade && r.status === "new") {
+                alerts.push({
+                  id: `notif_demo_${r.id}`,
+                  kind: "demo",
+                  title: "New Demo Request",
+                  subtitle: `${r.restaurantName} · ${r.name}`,
+                  timestamp: r.createdAt,
+                  tab: "tenants",
+                })
+              }
+            }
+          }
+
+          alerts.sort(
+            (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+          )
+          setSuperAdminNotifications(alerts)
+        })
+        .catch(() => {})
+    }
+
+    fetchSuperAdminAlerts()
+    const interval = setInterval(fetchSuperAdminAlerts, 5000)
+    return () => {
+      active = false
+      clearInterval(interval)
+    }
+  }, [userType])
+  const isPendingApproval = userType !== "super-admin" && tenantPlanStatus === "Pending Review"
+  const showPendingApprovalNotice = () =>
+    showAlert(
+      "Your account is under review from the Super Admin. You will be able to work once your account is approved."
+    )
+
+  useEffect(() => {
+    let active = true
+    const checkTenantStatus = () => {
+      fetch("/api/tenant-plan")
+        .then((res) => (res.ok ? res.json() : null))
+        .then(async (data) => {
+          if (!active || !data) return
+          if (data.status === "Suspended" && userType !== "super-admin") {
+            try {
+              await fetch("/api/auth/logout", { method: "POST" })
+            } catch {}
+            try {
+              await supabase.auth.signOut()
+            } catch {}
+            document.cookie = "restaurant_id=; path=/; max-age=0"
+            document.cookie = "outlet_id=; path=/; max-age=0"
+            document.cookie = "user_role=; path=/; max-age=0"
+            document.cookie = "pos_role=; path=/; max-age=0"
+            window.location.href = "/restaurant-admin/login?suspended=1"
+            return
+          }
+          if (data.plan) {
+            setTenantPlan(data.plan as SubscriptionPlanTier)
+            if (data.status) setTenantPlanStatus(data.status)
+            if (data.planPrices) setPlanPrices(data.planPrices)
+            setRequestedUpgradePlan((data.pendingUpgradePlan as SubscriptionPlanTier) || null)
+          }
+        })
+        .catch(() => {})
+    }
+
+    checkTenantStatus()
+    const interval = setInterval(checkTenantStatus, 5000)
+    return () => {
+      active = false
+      clearInterval(interval)
+    }
+  }, [userType])
+
+  const handleRequestPlanUpgrade = async (requestedPlan: "Pro" | "Enterprise") => {
+    if (isRequestingUpgrade) return
+    setIsRequestingUpgrade(true)
+    try {
+      const res = await fetch("/api/tenant-plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestedPlan }),
+      })
+      if (res.ok) {
+        setRequestedUpgradePlan(requestedPlan)
+        setUpgradeRequestedMsg(
+          `Upgrade request to ${requestedPlan} Plan sent! Our platform team will activate it shortly.`
+        )
+      }
+    } finally {
+      setIsRequestingUpgrade(false)
+    }
+  }
+
   // Custom alert modal state (replaces native JS alert)
   const [showCustomAlert, setShowCustomAlert] = useState(false)
   const [customAlertMessage, setCustomAlertMessage] = useState<string>("")
@@ -438,6 +607,9 @@ function RestaurantAdminContent() {
 
   // 3. User Sign Out Handler
   const handleSignOut = async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" })
+    } catch {}
     try {
       await supabase.auth.signOut()
     } catch {}
@@ -723,13 +895,52 @@ function RestaurantAdminContent() {
 
   const matchesTableOrder = (table: TableItem, orderTableId?: string | null) => {
     if (!orderTableId) return false
-    const normalized = String(orderTableId).toLowerCase().trim()
-    return (
-      normalized === table.name.toLowerCase().trim() ||
-      normalized === `table ${table.id}` ||
-      normalized === `table 0${table.id}` ||
-      normalized === String(table.id)
-    )
+
+    const norm = (v?: string | null): string =>
+      String(v ?? "")
+        .toLowerCase()
+        .trim()
+        .replace(/\s+/g, " ")
+
+    const numOf = (v?: string | null): number | null => {
+      const digits = String(v ?? "").replace(/\D/g, "")
+      if (!digits) return null
+      const n = parseInt(digits, 10)
+      return Number.isFinite(n) ? n : null
+    }
+
+    const orderNorm = norm(orderTableId)
+    if (!orderNorm) return false
+
+    // 1. Direct name match (any case / extra spacing)
+    if (orderNorm === norm(table.name)) return true
+
+    // 2. Numeric match: order id number == table.id or number in table name
+    const orderNum = numOf(orderTableId)
+    if (orderNum !== null) {
+      if (orderNum === table.id) return true
+      const nameNum = numOf(table.name)
+      if (nameNum !== null && nameNum === orderNum) return true
+    }
+
+    // 3. Loose alphanumeric match ignoring spaces/hyphens + leading zeros
+    //    e.g. "table1" ~ "table 1", "table-01" ~ "table 1", "table  1" ~ "table 1"
+    const loose = (s: string) => s.replace(/[^a-z0-9]/g, "").replace(/0+(\d+)$/, "$1")
+    const orderLoose = loose(orderNorm)
+    const nameLoose = loose(norm(table.name))
+    if (orderLoose && orderLoose === nameLoose) return true
+
+    // 4. Explicit "table N" / "table 0N" / raw id forms against table.id
+    const idStr = String(table.id)
+    if (
+      orderNorm === `table ${idStr}` ||
+      orderNorm === `table 0${idStr}` ||
+      orderNorm === idStr
+    ) {
+      return true
+    }
+
+    return false
   }
 
   const resolveBillItemRate = (it: BillReceiptOrderItem): number => {
@@ -1005,7 +1216,7 @@ function RestaurantAdminContent() {
   const [orderSentToast, setOrderSentToast] = useState(false)
 
   // --- DYNAMIC MENU CATALOG & AVAILABILITY STATE ---
-  const [menuCatalog, setMenuCatalog] = useState<MenuItem[]>(MASTER_MENU_CATALOG)
+  const [menuCatalog, setMenuCatalog] = useState<MenuItem[]>([])
   const [menuSearch, setMenuSearch] = useState("")
   const [menuCategoryFilter, setMenuCategoryFilter] = useState("all")
   const [menuStockFilter, setMenuStockFilter] = useState<"all" | "in-stock" | "out-of-stock">("all")
@@ -1033,6 +1244,10 @@ function RestaurantAdminContent() {
   const [posPortionItem, setPosPortionItem] = useState<MenuItem | null>(null)
 
   const handleOpenAddMenuItem = () => {
+    if (isPendingApproval) {
+      showPendingApprovalNotice()
+      return
+    }
     setEditingMenuItem(null)
     setNewItemName("")
     setNewItemPrice("")
@@ -1052,6 +1267,10 @@ function RestaurantAdminContent() {
   }
 
   const handleOpenEditMenuItem = (item: MenuItem) => {
+    if (isPendingApproval) {
+      showPendingApprovalNotice()
+      return
+    }
     setEditingMenuItem(item)
     setNewItemName(item.name || "")
     setNewItemPrice(String(item.price ?? ""))
@@ -1104,6 +1323,10 @@ function RestaurantAdminContent() {
 
   // Toggle Item Availability Status (Available vs Out of Stock)
   const handleToggleItemAvailability = async (item: MenuItem) => {
+    if (isPendingApproval) {
+      showPendingApprovalNotice()
+      return
+    }
     const nextAvailable = item.isAvailable === false ? true : false
     const updatedCatalog = menuCatalog.map((m) =>
       m.id === item.id ? { ...m, isAvailable: nextAvailable } : m
@@ -1132,6 +1355,10 @@ function RestaurantAdminContent() {
 
   // Remove Item from Menu
   const handleRemoveMenuItem = async (item: MenuItem) => {
+    if (isPendingApproval) {
+      showPendingApprovalNotice()
+      return
+    }
     const confirmDelete = window.confirm(
       `Are you sure you want to remove "${item.name}" from the menu? It will be removed from all POS screens and Customer QR menus.`
     )
@@ -2401,23 +2628,10 @@ function RestaurantAdminContent() {
       if (res.ok) {
         const data = await res.json()
         if (data.orders && Array.isArray(data.orders)) {
-          if (data.orders.length > 0) {
-            setOrders(data.orders as SupabaseOrder[])
-            try {
-              localStorage.setItem("restro_pos_orders", JSON.stringify(data.orders))
-            } catch {}
-          } else {
-            // Check localStorage
-            try {
-              const saved = localStorage.getItem("restro_pos_orders")
-              if (saved) {
-                const localOrders = JSON.parse(saved)
-                if (Array.isArray(localOrders) && localOrders.length > 0) {
-                  setOrders(localOrders)
-                }
-              }
-            } catch {}
-          }
+          setOrders(data.orders as SupabaseOrder[])
+          try {
+            localStorage.setItem("restro_pos_orders", JSON.stringify(data.orders))
+          } catch {}
           return
         }
       }
@@ -3040,70 +3254,79 @@ function RestaurantAdminContent() {
     setShowAddResModal(false)
   }
 
-  // --- CUSTOMER DIRECTORY STATE (For Reception & Admin) ---
+  // --- CUSTOMER DIRECTORY STATE (Derived strictly from this tenant's real orders) ---
   const [customersSearch, setCustomersSearch] = useState("")
-  const [customersList] = useState([
-    {
-      id: "CUST-01",
-      name: "Aarav Mehta",
-      phone: "+91 98201 23456",
-      email: "aarav.mehta@corp.in",
-      visits: 14,
-      totalSpend: "₹14,250.00",
-      loyalty: "VIP Platinum",
-      lastVisit: "Yesterday",
-      prefTable: "Table 3 (Booth)",
-      allergies: "None"
-    },
-    {
-      id: "CUST-02",
-      name: "Priya Sharma",
-      phone: "+91 98302 34567",
-      email: "priya.sharma@design.org",
-      visits: 4,
-      totalSpend: "₹3,980.00",
-      loyalty: "Silver",
-      lastVisit: "3 days ago",
-      prefTable: "Table 1",
-      allergies: "Gluten Sensitive"
-    },
-    {
-      id: "CUST-03",
-      name: "Rohan Malhotra",
-      phone: "+91 98403 45678",
-      email: "rohan.m@capital.in",
-      visits: 22,
-      totalSpend: "₹31,800.00",
-      loyalty: "VIP Gold",
-      lastVisit: "Oct 28",
-      prefTable: "Table 6 (Executive)",
-      allergies: "Shellfish Allergy"
-    },
-    {
-      id: "CUST-04",
-      name: "Rajesh Verma",
-      phone: "+91 98105 67890",
-      email: "rajesh.v@tech.in",
-      visits: 8,
-      totalSpend: "₹7,600.00",
-      loyalty: "Gold",
-      lastVisit: "Nov 02",
-      prefTable: "Table 4",
-      allergies: "None"
-    },
-    {
-      id: "CUST-05",
-      name: "Sunita Rao",
-      phone: "+91 98706 78901",
-      email: "sunita.r@studio.net",
-      visits: 5,
-      totalSpend: "₹3,900.00",
-      loyalty: "Silver",
-      lastVisit: "Last week",
-      prefTable: "Table 7",
-      allergies: "Nut Allergy"
+  const customersList = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        id: string
+        name: string
+        phone: string
+        email: string
+        visits: number
+        totalSpendNum: number
+        lastVisitIso: string
+        prefTable: string
+        allergies: string
+      }
+    >()
+
+    for (const o of orders) {
+      if (o.status === "CANCELLED") continue
+      const name = String(o.customer_name || "").trim()
+      const phone = String(o.customer_phone || "").trim()
+      if (!name && !phone) continue
+
+      const key = phone ? phone.replace(/\s+/g, "") : name.toLowerCase()
+      const existing = map.get(key)
+      const amt = Number(o.total_amount) || 0
+      const created = o.created_at || new Date().toISOString()
+
+      if (!existing) {
+        map.set(key, {
+          id: `CUST-${String(map.size + 1).padStart(2, "0")}`,
+          name: name || "Guest",
+          phone: phone || "—",
+          email: "—",
+          visits: 1,
+          totalSpendNum: amt,
+          lastVisitIso: created,
+          prefTable: o.table_id || "Dine-In",
+          allergies: "None",
+        })
+      } else {
+        existing.visits += 1
+        existing.totalSpendNum += amt
+        if (new Date(created).getTime() > new Date(existing.lastVisitIso).getTime()) {
+          existing.lastVisitIso = created
+          if (o.table_id) existing.prefTable = o.table_id
+          if (name && existing.name === "Guest") existing.name = name
+        }
+      }
     }
-  ])
+
+    return Array.from(map.values()).map((c) => ({
+      id: c.id,
+      name: c.name,
+      phone: c.phone,
+      email: c.email,
+      visits: c.visits,
+      totalSpend: `₹${c.totalSpendNum.toFixed(2)}`,
+      loyalty:
+        c.visits >= 10 || c.totalSpendNum >= 10000
+          ? "VIP Platinum"
+          : c.visits >= 5 || c.totalSpendNum >= 5000
+          ? "Gold"
+          : "Silver",
+      lastVisit: new Date(c.lastVisitIso).toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+      }),
+      prefTable: c.prefTable,
+      allergies: c.allergies,
+    }))
+  }, [orders])
 
   // --- MENUS PER USER TYPE & POS SUB-ROLES ---
   const adminMenuItems = [
@@ -3188,6 +3411,63 @@ function RestaurantAdminContent() {
         </div>
       )}
 
+<<<<<<< HEAD
+=======
+      {/* Top Production Status Bar */}
+      <div
+        className={`sticky top-0 z-40 px-4 py-1.5 text-xs font-medium flex items-center justify-between border-b shrink-0 ${
+          isDarkMode
+            ? "bg-[#141620] border-[#202330] text-slate-300"
+            : "bg-slate-100 border-slate-200 text-slate-700"
+        }`}
+      >
+        <div className="flex items-center gap-2.5">
+          <span
+            className={`w-2 h-2 rounded-full animate-pulse ${
+              isDarkMode ? "bg-blue-400" : "bg-[#C46B4E]"
+            }`}
+          />
+          <span className={`font-semibold ${isDarkMode ? "text-white" : "text-slate-900"}`}>
+            {userType === "super-admin" ? "Restro POS Platform" : restaurantSettings.restaurantName}
+          </span>
+          <span className={isDarkMode ? "text-slate-500" : "text-slate-400"}>•</span>
+          <span className={isDarkMode ? "text-slate-400" : "text-slate-600"}>
+            {userType === "super-admin" ? "Super Admin" : restaurantSettings.outletName}
+          </span>
+        </div>
+        <div className="flex items-center gap-3 text-xs">
+          <span
+            className={`px-2.5 py-0.5 rounded-md text-[11px] font-semibold border ${
+              userType === "super-admin"
+                ? isDarkMode
+                  ? "bg-red-500/20 text-red-300 border-red-500/30"
+                  : "bg-red-100 text-red-800 border-red-200"
+                : userType === "restaurant-admin"
+                ? isDarkMode
+                  ? "bg-[#C46B4E]/15 text-[#E8C2B5] border-[#C46B4E]/30"
+                  : "bg-[#E9E3D8] text-[#20252B] border-[#D8CFC0]"
+                : isDarkMode
+                ? "bg-amber-500/20 text-amber-300 border-amber-500/30"
+                : "bg-[#20252B] text-white border-[#20252B]"
+            }`}
+          >
+            {userType === "super-admin"
+              ? "Super Admin Mode"
+              : userType === "restaurant-admin"
+              ? "Restaurant Management Mode"
+              : `POS Station: ${posRole.toUpperCase()}`}
+          </span>
+          <button
+            onClick={handleSignOut}
+            className="text-slate-400 hover:text-red-400 flex items-center gap-1 transition text-xs cursor-pointer ml-1"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Sign Out</span>
+          </button>
+        </div>
+      </div>
+
+>>>>>>> 1f57e11f50f7ad35a66ef99b5b067d17525fcd35
       <div className="flex-1 flex overflow-hidden relative">
         {/* Mobile drawer backdrop */}
         {sidebarOpen && (
@@ -3311,6 +3591,7 @@ function RestaurantAdminContent() {
             {activeNavigationItems.map((item) => {
               const Icon = item.icon
               const isActive = activeTab === item.id
+              const isLocked = userType !== "super-admin" && !canAccessTab(tenantPlan, item.id)
 
               return (
                 <button
@@ -3332,10 +3613,31 @@ function RestaurantAdminContent() {
                           : "text-slate-400"
                       }`}
                     />
-                    {sidebarOpen && <span className="truncate">{item.label}</span>}
+                    {sidebarOpen && (
+                      <span className={`truncate ${isLocked && !isActive ? "opacity-75" : ""}`}>
+                        {item.label}
+                      </span>
+                    )}
                   </div>
-                  {sidebarOpen && "badge" in item && item.badge && (
-                    <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0 shadow-xs shadow-amber-500/50" />
+                  {sidebarOpen && isLocked ? (
+                    <span
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${
+                        isActive
+                          ? "bg-white/20 text-white"
+                          : isDarkMode
+                          ? "bg-amber-500/15 text-amber-300"
+                          : "bg-amber-100 text-amber-800"
+                      }`}
+                    >
+                      <Lock className="w-2.5 h-2.5" />
+                      {getRequiredPlanForTab(item.id)}
+                    </span>
+                  ) : (
+                    sidebarOpen &&
+                    "badge" in item &&
+                    item.badge && (
+                      <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0 shadow-xs shadow-amber-500/50" />
+                    )
                   )}
                 </button>
               )
@@ -3431,10 +3733,24 @@ function RestaurantAdminContent() {
                 </div>
               )}
               {userType === "super-admin" && (
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-red-950/40 border border-red-800/40 text-red-300 text-xs font-semibold">
-                  <ShieldCheck className="w-3.5 h-3.5 text-red-400" />
+                <div
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold ${
+                    isDarkMode
+                      ? "bg-red-950/40 border-red-800/40 text-red-300"
+                      : "bg-red-50 border-red-200 text-red-800"
+                  }`}
+                >
+                  <ShieldCheck
+                    className={`w-3.5 h-3.5 ${isDarkMode ? "text-red-400" : "text-red-600"}`}
+                  />
                   <span>Super Admin Platform</span>
-                  <span className="text-[10px] text-red-400/80 font-normal hidden sm:inline">• Multi-Tenant</span>
+                  <span
+                    className={`text-[10px] font-normal hidden sm:inline ${
+                      isDarkMode ? "text-red-400/80" : "text-red-600"
+                    }`}
+                  >
+                    • Multi-Tenant
+                  </span>
                 </div>
               )}
               {userType === "pos-staff" && (
@@ -3503,13 +3819,17 @@ function RestaurantAdminContent() {
                 >
                   <Bell className="w-4 h-4" />
                 </button>
-                {pendingServiceRequests.length > 0 && (
+                {(userType === "super-admin"
+                  ? superAdminNotifications.length
+                  : pendingServiceRequests.length) > 0 && (
                   <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#C46B4E] text-white text-[10px] font-bold flex items-center justify-center animate-pulse">
-                    {pendingServiceRequests.length}
+                    {userType === "super-admin"
+                      ? superAdminNotifications.length
+                      : pendingServiceRequests.length}
                   </span>
                 )}
 
-                {/* Dropdown Menu for Service Requests */}
+                {/* Dropdown Menu for Service Requests / Super Admin Notifications */}
                 {showServiceDropdown && (
                   <>
                     {/* Free space click-outside backdrop */}
@@ -3530,10 +3850,18 @@ function RestaurantAdminContent() {
                     <div className="flex items-center justify-between pb-2 border-b border-[#E5E1D9] dark:border-[#272b3b]">
                       <div className="flex items-center gap-2">
                         <BellRing className="w-4 h-4 text-[#C46B4E]" />
-                        <h4 className="text-xs font-bold">Table Service Queue</h4>
-                        {pendingServiceRequests.length > 0 && (
+                        <h4 className="text-xs font-bold">
+                          {userType === "super-admin"
+                            ? "Platform Notifications"
+                            : "Table Service Queue"}
+                        </h4>
+                        {(userType === "super-admin"
+                          ? superAdminNotifications.length
+                          : pendingServiceRequests.length) > 0 && (
                           <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-[#C46B4E] text-white">
-                            {pendingServiceRequests.length}
+                            {userType === "super-admin"
+                              ? superAdminNotifications.length
+                              : pendingServiceRequests.length}
                           </span>
                         )}
                       </div>
@@ -3546,7 +3874,69 @@ function RestaurantAdminContent() {
                       </button>
                     </div>
 
-                    {pendingServiceRequests.length === 0 ? (
+                    {userType === "super-admin" ? (
+                      superAdminNotifications.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-[#64748B]">
+                          All caught up • No pending signups or requests
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
+                          {superAdminNotifications.map((notif) => (
+                            <div
+                              key={notif.id}
+                              className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                                isDarkMode
+                                  ? "bg-[#12141c] border-[#2b2f3e]"
+                                  : "bg-[#F7F5F0] border-[#E5E1D9]"
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold flex items-center gap-1.5 flex-wrap">
+                                  <span
+                                    className={`text-[9px] uppercase px-1.5 py-0.5 rounded font-bold ${
+                                      notif.kind === "signup"
+                                        ? "bg-orange-500/20 text-orange-600 dark:text-orange-300"
+                                        : notif.kind === "upgrade"
+                                        ? "bg-[#C46B4E]/20 text-[#C46B4E]"
+                                        : "bg-blue-500/20 text-blue-600 dark:text-blue-300"
+                                    }`}
+                                  >
+                                    {notif.kind === "signup"
+                                      ? "Signup"
+                                      : notif.kind === "upgrade"
+                                      ? "Upgrade"
+                                      : "Demo"}
+                                  </span>
+                                  <span className="truncate">{notif.title}</span>
+                                </div>
+                                <div className="text-[11px] text-[#64748B] truncate mt-0.5">
+                                  {notif.subtitle}
+                                </div>
+                                <div className="text-[10px] text-[#64748B] flex items-center gap-1 mt-0.5">
+                                  <Clock className="w-3 h-3" />
+                                  <span>
+                                    {notif.timestamp
+                                      ? new Date(notif.timestamp).toLocaleString("en-IN")
+                                      : "Just now"}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleSelectTab(notif.tab)
+                                  setShowServiceDropdown(false)
+                                }}
+                                className="shrink-0 px-2.5 py-1 rounded-lg bg-[#C46B4E] hover:bg-[#B25C40] text-white font-semibold text-[11px] transition cursor-pointer"
+                              >
+                                View
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    ) : pendingServiceRequests.length === 0 ? (
                       <div className="p-4 text-center text-xs text-[#64748B]">
                         All tables clear • No pending assistance calls
                       </div>
@@ -3692,7 +4082,11 @@ function RestaurantAdminContent() {
                             ? `POS ${posRole.toUpperCase()} Terminal`
                             : "Restaurant Manager"}
                         </p>
-                        <p className="text-[11px] text-slate-400 truncate">Nodedr Bistro • Main Outlet</p>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {userType === "super-admin"
+                            ? "Global Platform Control"
+                            : `${restaurantSettings.restaurantName} • ${restaurantSettings.outletName}`}
+                        </p>
                       </div>
                       <div className="py-1">
                         <button
@@ -3712,6 +4106,28 @@ function RestaurantAdminContent() {
 
           {/* Main Module Content */}
           <main className="flex-1 overflow-y-auto p-6 lg:p-8 relative">
+            {isPendingApproval && (
+              <div
+                className={`mb-5 p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+                  isDarkMode
+                    ? "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                    : "bg-amber-50 border-amber-200 text-amber-900"
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">Account Under Review by Super Admin</div>
+                    <p className="opacity-90 mt-0.5">
+                      You can explore the application freely. Taking orders and managing menu items will be enabled once your account is approved.
+                    </p>
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-500/30 font-bold uppercase text-[10px] shrink-0 self-start sm:self-center">
+                  Pending Approval
+                </span>
+              </div>
+            )}
             {/* Live Service Request Toast Alert */}
             {serviceToast && (
               <div className="fixed top-20 right-6 z-50 flex items-center gap-3 px-4 py-3 rounded-2xl bg-orange-600 text-white shadow-2xl shadow-orange-600/40 border border-orange-400 animate-bounce">
@@ -3728,6 +4144,269 @@ function RestaurantAdminContent() {
             )}
             {isBootstrapping || isTabLoading ? (
               <SectionContentSkeleton tab={activeTab} isDarkMode={isDarkMode} />
+            ) : userType !== "super-admin" && !canAccessTab(tenantPlan, activeTab) ? (
+              /* --- SUBSCRIPTION UPGRADE REQUIRED VIEW --- */
+              <div className="max-w-5xl mx-auto py-8 space-y-6">
+                <div
+                  className={`rounded-2xl border p-8 text-center space-y-6 shadow-sm ${
+                    isDarkMode
+                      ? "bg-[#14161f] border-[#252836]"
+                      : "bg-white border-slate-200"
+                  }`}
+                >
+                  <div className="w-14 h-14 rounded-2xl bg-[#C46B4E]/15 text-[#C46B4E] border border-[#C46B4E]/30 flex items-center justify-center mx-auto">
+                    <Lock className="w-7 h-7" />
+                  </div>
+
+                  <div className="space-y-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider border ${
+                        isDarkMode
+                          ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                          : "bg-amber-50 text-amber-800 border-amber-200"
+                      }`}
+                    >
+                      Current Plan: {tenantPlan} · {tenantPlanStatus}
+                    </span>
+                    <h2
+                      className={`text-2xl font-bold tracking-tight ${
+                        isDarkMode ? "text-white" : "text-slate-900"
+                      }`}
+                    >
+                      Upgrade to {getRequiredPlanForTab(activeTab)} to Unlock{" "}
+                      {TAB_DISPLAY_NAMES[activeTab] || activeTab}
+                    </h2>
+                    <p
+                      className={`text-xs max-w-lg mx-auto leading-relaxed ${
+                        isDarkMode ? "text-slate-400" : "text-slate-600"
+                      }`}
+                    >
+                      Your restaurant is currently on the <strong>{tenantPlan}</strong> plan. Upgrade your subscription to access advanced restaurant modules including Split Kitchen/Bar KDS, Reservations, Customer CRM, Live Inventory, Team RBAC, Accounting, Reports, and Marketing.
+                    </p>
+                  </div>
+
+                  {upgradeRequestedMsg && (
+                    <div className="p-4 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{upgradeRequestedMsg}</span>
+                    </div>
+                  )}
+
+                  {(() => {
+                    const planRank: Record<SubscriptionPlanTier, number> = {
+                      Starter: 1,
+                      Pro: 2,
+                      Enterprise: 3,
+                    }
+                    const highestTier = Math.max(
+                      planRank[tenantPlan] || 1,
+                      requestedUpgradePlan ? planRank[requestedUpgradePlan] : 0
+                    )
+                    const proDisabled = isRequestingUpgrade || planRank.Pro <= highestTier
+                    const enterpriseDisabled = isRequestingUpgrade || planRank.Enterprise <= highestTier
+                    return (
+                      <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
+                        <button
+                          type="button"
+                          disabled={proDisabled}
+                          onClick={() => handleRequestPlanUpgrade("Pro")}
+                          className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-[#C46B4E] hover:bg-[#B25C40] text-white text-xs font-bold transition cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-[#C46B4E]"
+                        >
+                          {planRank.Pro <= (requestedUpgradePlan ? planRank[requestedUpgradePlan] : 0)
+                            ? "Pro Requested ✓"
+                            : isRequestingUpgrade
+                            ? "Sending Request..."
+                            : "Upgrade to Pro"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={enterpriseDisabled}
+                          onClick={() => handleRequestPlanUpgrade("Enterprise")}
+                          className={`w-full sm:w-auto px-5 py-2.5 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                            isDarkMode
+                              ? "border-[#2e3244] text-slate-200 hover:bg-[#1e2130]"
+                              : "border-slate-300 text-slate-800 hover:bg-slate-50"
+                          }`}
+                        >
+                          {planRank.Enterprise <= (requestedUpgradePlan ? planRank[requestedUpgradePlan] : 0)
+                            ? "Enterprise Requested ✓"
+                            : "Upgrade to Enterprise"}
+                        </button>
+                      </div>
+                    )
+                  })()}
+
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab("dashboard")}
+                      className={`text-xs font-semibold underline cursor-pointer ${
+                        isDarkMode ? "text-slate-400 hover:text-white" : "text-slate-500 hover:text-slate-900"
+                      }`}
+                    >
+                      Back to Dashboard
+                    </button>
+                  </div>
+                </div>
+
+                {/* Available Plans Comparison Below Upgrade Request */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                  {(
+                    [
+                      {
+                        tier: "Starter" as SubscriptionPlanTier,
+                        subtitle: "1 Outlet · Cloud Software Only",
+                        features: [
+                          { label: "Cloud POS & GST Billing", included: true },
+                          { label: "Customer QR Menu & Orders", included: true },
+                          { label: "Digital GST & PDF Invoices", included: true },
+                          { label: "Single-Station KDS", included: true },
+                          { label: "Reservations & Customer CRM", included: false },
+                          { label: "Live Inventory & Team RBAC", included: false },
+                          { label: "Accounting, Reports & Marketing", included: false },
+                          { label: "Multi-Outlet & Super Admin Sync", included: false },
+                        ],
+                      },
+                      {
+                        tier: "Pro" as SubscriptionPlanTier,
+                        subtitle: "Up to 3 Outlets · Most Popular",
+                        features: [
+                          { label: "Cloud POS & GST Billing", included: true },
+                          { label: "Customer QR Menu & Orders", included: true },
+                          { label: "Digital GST & PDF Invoices", included: true },
+                          { label: "Split Kitchen + Bar KDS", included: true },
+                          { label: "Reservations & Customer CRM", included: true },
+                          { label: "Live Inventory & Team RBAC", included: true },
+                          { label: "Accounting, Reports & Marketing", included: true },
+                          { label: "Multi-Outlet & Super Admin Sync", included: false },
+                        ],
+                      },
+                      {
+                        tier: "Enterprise" as SubscriptionPlanTier,
+                        subtitle: "Unlimited Outlets · Priority SLA",
+                        features: [
+                          { label: "Cloud POS & GST Billing", included: true },
+                          { label: "Customer QR Menu & Orders", included: true },
+                          { label: "Digital GST & PDF Invoices", included: true },
+                          { label: "Split Kitchen + Bar KDS", included: true },
+                          { label: "Reservations & Customer CRM", included: true },
+                          { label: "Live Inventory & Team RBAC", included: true },
+                          { label: "Accounting, Reports & Marketing", included: true },
+                          { label: "Multi-Outlet & Super Admin Sync", included: true },
+                        ],
+                      },
+                    ]
+                  ).map((p) => {
+                    const isCurrent = tenantPlan === p.tier
+                    return (
+                      <div
+                        key={p.tier}
+                        className={`rounded-2xl p-5 border flex flex-col justify-between space-y-5 ${
+                          p.tier === "Pro"
+                            ? isDarkMode
+                              ? "bg-[#1a1820] border-[#C46B4E]"
+                              : "bg-white border-2 border-[#C46B4E] shadow-sm"
+                            : isDarkMode
+                            ? "bg-[#14161f] border-[#252836]"
+                            : "bg-white border-slate-200 shadow-xs"
+                        }`}
+                      >
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-md bg-[#C46B4E]/15 text-[#C46B4E]">
+                              {p.tier}
+                            </span>
+                            {isCurrent && (
+                              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-300 border border-blue-500/30">
+                                Current Plan
+                              </span>
+                            )}
+                          </div>
+                          <div>
+                            <div
+                              className={`text-2xl font-extrabold ${
+                                isDarkMode ? "text-white" : "text-slate-900"
+                              }`}
+                            >
+                              ₹{(planPrices[p.tier] ?? 0).toLocaleString("en-IN")}
+                              <span className="text-xs font-normal text-slate-400"> / mo</span>
+                            </div>
+                            <p className="text-[11px] text-slate-400 mt-0.5">{p.subtitle}</p>
+                          </div>
+                          <ul className="space-y-2 pt-2 text-xs">
+                            {p.features.map((f) => (
+                              <li
+                                key={f.label}
+                                className={`flex items-start gap-2 ${
+                                  f.included
+                                    ? isDarkMode
+                                      ? "text-slate-200"
+                                      : "text-slate-800"
+                                    : "text-slate-400 line-through"
+                                }`}
+                              >
+                                {f.included ? (
+                                  <Check className="w-3.5 h-3.5 text-[#C46B4E] shrink-0 mt-0.5" />
+                                ) : (
+                                  <X className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
+                                )}
+                                <span>{f.label}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+
+                        {isCurrent ? (
+                          <div
+                            className={`w-full py-2 rounded-xl text-center text-xs font-semibold border ${
+                              isDarkMode
+                                ? "border-[#2a2e3f] text-slate-400"
+                                : "border-slate-200 text-slate-500"
+                            }`}
+                          >
+                            Active Plan
+                          </div>
+                        ) : p.tier === "Starter" ? (
+                          <div className="w-full py-2 rounded-xl text-center text-xs text-slate-400">
+                            Base Tier
+                          </div>
+                        ) : (() => {
+                          const planRank: Record<SubscriptionPlanTier, number> = {
+                            Starter: 1,
+                            Pro: 2,
+                            Enterprise: 3,
+                          }
+                          const highestTier = Math.max(
+                            planRank[tenantPlan] || 1,
+                            requestedUpgradePlan ? planRank[requestedUpgradePlan] : 0
+                          )
+                          const isDisabled = isRequestingUpgrade || planRank[p.tier] <= highestTier
+                          const isAlreadyRequested =
+                            requestedUpgradePlan !== null && planRank[p.tier] <= planRank[requestedUpgradePlan]
+                          return (
+                            <button
+                              type="button"
+                              disabled={isDisabled}
+                              onClick={() => handleRequestPlanUpgrade(p.tier as "Pro" | "Enterprise")}
+                              className={`w-full py-2.5 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                p.tier === "Pro"
+                                  ? "bg-[#C46B4E] hover:bg-[#B25C40] text-white shadow-xs"
+                                  : isDarkMode
+                                  ? "bg-white text-slate-900 hover:bg-slate-200"
+                                  : "bg-slate-900 text-white hover:bg-slate-800"
+                              }`}
+                            >
+                              {isAlreadyRequested
+                                ? `${p.tier} Requested ✓`
+                                : `Request ${p.tier} Upgrade`}
+                            </button>
+                          )
+                        })()}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
             ) : activeTab === "tables" ? (
               /* --- TABLES VIEW --- */
               <div className="space-y-6 max-w-[1440px] mx-auto">
@@ -4948,6 +5627,10 @@ function RestaurantAdminContent() {
                     <div className="grid grid-cols-2 gap-2 pt-1">
                       <button
                         onClick={async () => {
+                          if (isPendingApproval) {
+                            showPendingApprovalNotice()
+                            return
+                          }
                           if (cart.length === 0) return
                           const trimmedGuestName = posCustomerName.trim()
                           const trimmedGuestPhone = posCustomerPhone.trim()
@@ -5133,6 +5816,10 @@ function RestaurantAdminContent() {
                       </button>
                       <button
                         onClick={async () => {
+                          if (isPendingApproval) {
+                            showPendingApprovalNotice()
+                            return
+                          }
                           if (cart.length === 0) return
                           const trimmedGuestName = posCustomerName.trim()
                           const trimmedGuestPhone = posCustomerPhone.trim()

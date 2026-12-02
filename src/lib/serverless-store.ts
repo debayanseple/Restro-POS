@@ -1,6 +1,7 @@
 import fs from "fs"
 import path from "path"
 import os from "os"
+import { cookies } from "next/headers"
 
 // Global in-memory cache preserved across hot serverless executions
 declare global {
@@ -79,21 +80,56 @@ export function writeStore<T>(filename: string, data: T): void {
 
   // Try writing to local data dir (local dev)
   try {
-    if (!fs.existsSync(LOCAL_DATA_DIR)) {
-      fs.mkdirSync(LOCAL_DATA_DIR, { recursive: true })
+    const localFile = path.join(LOCAL_DATA_DIR, filename)
+    const localDir = path.dirname(localFile)
+    if (!fs.existsSync(localDir)) {
+      fs.mkdirSync(localDir, { recursive: true })
     }
-    fs.writeFileSync(path.join(LOCAL_DATA_DIR, filename), serialized, "utf-8")
+    fs.writeFileSync(localFile, serialized, "utf-8")
   } catch {
     // Expected on read-only serverless filesystems like Vercel
   }
 
   // Always write to /tmp in serverless environments
   try {
-    if (!fs.existsSync(TMP_DATA_DIR)) {
-      fs.mkdirSync(TMP_DATA_DIR, { recursive: true })
+    const tmpFile = path.join(TMP_DATA_DIR, filename)
+    const tmpDir = path.dirname(tmpFile)
+    if (!fs.existsSync(tmpDir)) {
+      fs.mkdirSync(tmpDir, { recursive: true })
     }
-    fs.writeFileSync(path.join(TMP_DATA_DIR, filename), serialized, "utf-8")
+    fs.writeFileSync(tmpFile, serialized, "utf-8")
   } catch (err) {
     console.warn(`[serverless-store] Failed to write to /tmp for ${filename}:`, err)
   }
+}
+
+export function getRequestRestaurantId(): string {
+  try {
+    const cookieStore = cookies()
+    const sessionToken = cookieStore.get("restro_session")?.value
+    if (sessionToken) {
+      const [encodedPayload] = sessionToken.split(".")
+      if (encodedPayload) {
+        const padded =
+          encodedPayload.replace(/-/g, "+").replace(/_/g, "/") +
+          "===".slice((encodedPayload.length + 3) % 4)
+        const parsed = JSON.parse(Buffer.from(padded, "base64").toString("utf-8"))
+        if (parsed?.restaurantId && typeof parsed.restaurantId === "string") {
+          return parsed.restaurantId.trim()
+        }
+      }
+    }
+    const val = cookieStore.get("restaurant_id")?.value
+    if (val && val.trim()) return val.trim()
+  } catch {
+    // Outside request context
+  }
+  return "demo-restaurant-1"
+}
+
+export function tenantFile(filename: string, restaurantId?: string | null): string {
+  const rid = (restaurantId || getRequestRestaurantId() || "demo-restaurant-1").trim()
+  if (!rid || rid === "demo-restaurant-1") return filename
+  const safeRid = rid.replace(/[^a-zA-Z0-9_-]/g, "_")
+  return `tenants/${safeRid}/${filename}`
 }

@@ -5,28 +5,40 @@ import {
   InventoryItem,
   StockMovement,
 } from "@/lib/inventory-catalog"
-import { readStore, writeStore } from "@/lib/serverless-store"
+import { readStore, writeStore, tenantFile, getRequestRestaurantId } from "@/lib/serverless-store"
+import { requireRole } from "@/lib/server-auth"
 
 export const dynamic = "force-dynamic"
 
 function getInventoryItems(): InventoryItem[] {
-  return readStore<InventoryItem[]>("inventory.json", MASTER_INVENTORY_CATALOG)
+  const rid = getRequestRestaurantId()
+  return readStore<InventoryItem[]>(
+    tenantFile("inventory.json", rid),
+    rid === "demo-restaurant-1" ? MASTER_INVENTORY_CATALOG : []
+  )
 }
 
 function saveInventoryItems(items: InventoryItem[]) {
-  writeStore("inventory.json", items)
+  writeStore(tenantFile("inventory.json"), items)
 }
 
 function getStockMovements(): StockMovement[] {
-  return readStore<StockMovement[]>("inventory-movements.json", MASTER_STOCK_MOVEMENTS)
+  const rid = getRequestRestaurantId()
+  return readStore<StockMovement[]>(
+    tenantFile("inventory-movements.json", rid),
+    rid === "demo-restaurant-1" ? MASTER_STOCK_MOVEMENTS : []
+  )
 }
 
 function saveStockMovements(movements: StockMovement[]) {
-  writeStore("inventory-movements.json", movements)
+  writeStore(tenantFile("inventory-movements.json"), movements)
 }
 
 // GET: Return all raw materials and stock movement history
 export async function GET() {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   const items = getInventoryItems()
   const movements = getStockMovements()
   return NextResponse.json({ success: true, items, movements })
@@ -34,6 +46,9 @@ export async function GET() {
 
 // POST: Add a new raw material or batch save
 export async function POST(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
 
@@ -98,6 +113,9 @@ export async function POST(request: Request) {
 
 // PATCH: Adjust stock or update material details
 export async function PATCH(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
     const { id, adjustmentQty, type, reason, performedBy, ...details } = body
@@ -193,6 +211,9 @@ export async function PATCH(request: Request) {
 
 // DELETE: Remove raw material by id
 export async function DELETE(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     let id: string | null = null
 

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server"
 import { supabase } from "@/lib/supabase"
-import { readStore, writeStore } from "@/lib/serverless-store"
+import { readStore, writeStore, tenantFile, getRequestRestaurantId } from "@/lib/serverless-store"
 import { MASTER_MENU_CATALOG } from "@/lib/menu-catalog"
+import { requireRole } from "@/lib/server-auth"
 
 export const dynamic = "force-dynamic"
 
@@ -9,9 +10,6 @@ function resolveCatalogItemPrice(
   item: any,
   catalog: any[]
 ): number {
-  const rawPrice = Number(item?.unit_price ?? item?.unitPrice ?? item?.price ?? 0)
-  if (rawPrice > 0) return rawPrice
-
   const rawName = String(item?.MenuItem?.name || item?.name || item?.title || "").trim()
   const isHalf = /\(half\)$/i.test(rawName)
   const isFull = /\(full\)$/i.test(rawName)
@@ -21,18 +19,22 @@ function resolveCatalogItemPrice(
   const found = catalog.find(
     (m: any) => (rawId && m.id === rawId) || (baseName && String(m.name || "").toLowerCase().trim() === baseName)
   )
-  if (!found) return 0
-  if (isHalf && found.halfPrice) return Number(found.halfPrice)
-  if (isFull && found.fullPrice) return Number(found.fullPrice)
-  return Number(found.price) || 0
+  if (found) {
+    if (isHalf && found.halfPrice) return Number(found.halfPrice)
+    if (isFull && found.fullPrice) return Number(found.fullPrice)
+    if (Number(found.price) > 0) return Number(found.price)
+  }
+
+  const rawPrice = Number(item?.unit_price ?? item?.unitPrice ?? item?.price ?? 0)
+  return rawPrice > 0 ? rawPrice : 0
 }
 
-function loadSavedOrders(): any[] {
-  return readStore<any[]>("orders.json", [])
+function loadSavedOrders(restaurantId?: string | null): any[] {
+  return readStore<any[]>(tenantFile("orders.json", restaurantId), [])
 }
 
-function saveOrdersToDisk(orders: any[]) {
-  writeStore("orders.json", orders)
+function saveOrdersToDisk(orders: any[], restaurantId?: string | null) {
+  writeStore(tenantFile("orders.json", restaurantId), orders)
 }
 
 function isBarItem(name: string): boolean {
@@ -56,10 +58,10 @@ function isBarItem(name: string): boolean {
   )
 }
 
-function markTableOccupied(tableIdentifier: string | null) {
+function markTableOccupied(tableIdentifier: string | null, restaurantId?: string | null) {
   if (!tableIdentifier) return
   try {
-    let tables = readStore<any[]>("tables.json", [])
+    let tables = readStore<any[]>(tenantFile("tables.json", restaurantId), [])
     if (Array.isArray(tables) && tables.length > 0) {
       const clean = String(tableIdentifier).toLowerCase().trim()
       tables = tables.map((t: any) => {
@@ -72,7 +74,7 @@ function markTableOccupied(tableIdentifier: string | null) {
         }
         return t
       })
-      writeStore("tables.json", tables)
+      writeStore(tenantFile("tables.json", restaurantId), tables)
     }
   } catch (err) {
     console.warn("Could not mark table occupied:", err)
@@ -80,7 +82,7 @@ function markTableOccupied(tableIdentifier: string | null) {
 }
 
 // Persistent runtime cache for orders
-let cachedOrders: any[] = loadSavedOrders()
+let cachedOrders: any[] = []
 
 export async function POST(request: Request) {
   try {
@@ -115,7 +117,11 @@ export async function POST(request: Request) {
     }
 
     // Normalize parameter names across both camelCase and snake_case
-    const restaurant_id = body.restaurant_id || body.restaurantId || "demo-restaurant-1"
+    const cookieRid = getRequestRestaurantId()
+    const restaurant_id =
+      cookieRid && cookieRid !== "demo-restaurant-1"
+        ? cookieRid
+        : body.restaurant_id || body.restaurantId || "demo-restaurant-1"
     const outlet_id = body.outlet_id || body.outletId || null
     const user_id = body.user_id || body.userId || "user-default"
     const order_type = body.order_type || body.orderType || "dine-in"
@@ -143,15 +149,21 @@ export async function POST(request: Request) {
     }
 
     // Resolve live catalog for authoritative item price fallback
-    const liveCatalog = readStore<any[]>("menu.json", MASTER_MENU_CATALOG)
+    const liveCatalog = readStore<any[]>(
+      tenantFile("menu.json", restaurant_id),
+      restaurant_id === "demo-restaurant-1" ? MASTER_MENU_CATALOG : []
+    )
 
-    // Fallback: calculate total if not provided
-    if (total_amount <= 0) {
-      total_amount = items.reduce((sum: number, it: any) => {
-        const p = resolveCatalogItemPrice(it, liveCatalog)
-        const q = Number(it.quantity ?? 1)
-        return sum + p * q
-      }, 0) + tax_amount
+    // Authoritatively compute order total from catalog prices & quantities
+    const itemsSubtotal = items.reduce((sum: number, it: any) => {
+      const p = resolveCatalogItemPrice(it, liveCatalog)
+      const q = Math.max(1, Number(it.quantity ?? 1))
+      return sum + p * q
+    }, 0)
+    if (itemsSubtotal > 0) {
+      total_amount = Math.max(0, itemsSubtotal + tax_amount - discount_amount)
+    } else if (total_amount <= 0) {
+      total_amount = tax_amount
     }
 
     // Generate unique order number
@@ -286,11 +298,11 @@ export async function POST(request: Request) {
     } catch {}
 
     // 3. Prepend to latest orders store & persist to disk
-    cachedOrders = loadSavedOrders()
+    cachedOrders = loadSavedOrders(restaurant_id)
     cachedOrders.unshift(newOrder)
-    saveOrdersToDisk(cachedOrders)
+    saveOrdersToDisk(cachedOrders, restaurant_id)
     if (newOrder.table_id) {
-      markTableOccupied(newOrder.table_id)
+      markTableOccupied(newOrder.table_id, restaurant_id)
     }
 
     return NextResponse.json({
@@ -341,8 +353,11 @@ export async function GET(request: Request) {
     }
 
     // 2. Return latest orders from shared store (hydrating any legacy 0-priced item rates from catalog)
-    const liveCatalog = readStore<any[]>("menu.json", MASTER_MENU_CATALOG)
-    cachedOrders = loadSavedOrders()
+    const liveCatalog = readStore<any[]>(
+      tenantFile("menu.json", restaurant_id),
+      !restaurant_id || restaurant_id === "demo-restaurant-1" ? MASTER_MENU_CATALOG : []
+    )
+    cachedOrders = loadSavedOrders(restaurant_id)
     let result = cachedOrders.map((o) => {
       if (!Array.isArray(o?.order_items)) return o
       return {
@@ -372,7 +387,11 @@ export async function GET(request: Request) {
 
 // PATCH endpoint to advance KDS stage & order status independently for kitchen and bar
 export async function PATCH(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
+    const rid = auth.session.restaurantId || getRequestRestaurantId()
     const body = await request.json()
     const {
       order_id,
@@ -395,7 +414,7 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "order_id is required" }, { status: 400 })
     }
 
-    cachedOrders = loadSavedOrders()
+    cachedOrders = loadSavedOrders(rid)
     const order = cachedOrders.find((o) => o.id === targetId || o.order_number === targetId)
     if (order) {
       if (payment_status) {
@@ -463,7 +482,7 @@ export async function PATCH(request: Request) {
       }
 
       order.updated_at = new Date().toISOString()
-      saveOrdersToDisk(cachedOrders)
+      saveOrdersToDisk(cachedOrders, rid)
     }
 
     // Update in Supabase if table exists

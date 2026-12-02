@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import {
   Utensils,
   ArrowRight,
@@ -18,14 +18,25 @@ import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 export default function RestaurantAdminLogin() {
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
+  const [restaurantName, setRestaurantName] = useState("")
+  const [selectedPlan, setSelectedPlan] = useState<"Starter" | "Pro" | "Enterprise">("Starter")
   const [mode, setMode] = useState<"signin" | "signup">("signin")
-  const [roleSelection, setRoleSelection] = useState("restaurant-admin")
+  const roleSelection = "restaurant-admin"
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
 
   const isConfigured = isSupabaseConfigured()
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search)
+      if (params.get("suspended") === "1") {
+        setError("Your account has been suspended. Please contact the platform admin to restore access.")
+      }
+    }
+  }, [])
 
   const determineRole = (userEmail: string, metaRole?: string) => {
     if (metaRole) return metaRole
@@ -60,6 +71,10 @@ export default function RestaurantAdminLogin() {
     restaurantId = "demo-restaurant-1",
     outletId = "demo-outlet-1"
   ) => {
+    try {
+      localStorage.removeItem("restro_pos_orders")
+      localStorage.removeItem("restro_pos_tables")
+    } catch {}
     document.cookie = "pos_role=; path=/; max-age=0"
     document.cookie = `restaurant_id=${restaurantId}; path=/; max-age=86400`
     document.cookie = `outlet_id=${outletId}; path=/; max-age=86400`
@@ -70,34 +85,86 @@ export default function RestaurantAdminLogin() {
     navigateByRole(role, posRole)
   }
 
+  const resolveTenantForUser = async (
+    userEmail: string,
+    userRole: string,
+    authMode: "signin" | "signup",
+    metaRestaurantId?: string
+  ): Promise<{ restaurantId: string; outletId: string; suspended?: boolean; error?: string }> => {
+    try {
+      const res = await fetch("/api/auth/resolve-tenant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: userEmail,
+          role: userRole,
+          mode: authMode,
+          restaurantName: restaurantName.trim() || undefined,
+          plan: authMode === "signup" ? selectedPlan : undefined,
+          restaurantId: metaRestaurantId,
+        }),
+      })
+      const data = await res.json().catch(() => null)
+      if ((res.status === 403 && data?.suspended) || res.status === 404 || !res.ok) {
+        return {
+          restaurantId: "",
+          outletId: "",
+          suspended: Boolean(data?.suspended),
+          error:
+            data?.error ||
+            "Account not found or suspended. Please check your credentials or sign up.",
+        }
+      }
+      if (res.ok && data?.restaurantId) {
+        return {
+          restaurantId: data.restaurantId,
+          outletId: data.outletId || `out_${data.restaurantId}`,
+        }
+      }
+    } catch {}
+    return { restaurantId: "demo-restaurant-1", outletId: "demo-outlet-1" }
+  }
+
   const handleAuth = async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
-    setLoading(true)
     setError(null)
     setSuccess(null)
+
+    if (mode === "signup" && !restaurantName.trim()) {
+      setError("Restaurant name is required to create an account.")
+      return
+    }
+
+    setLoading(true)
 
     if (isConfigured) {
       try {
         if (mode === "signup") {
+          const userRole = "restaurant-admin"
+          const resolved = await resolveTenantForUser(email, userRole, "signup")
           const { data, error: signUpErr } = await supabase.auth.signUp({
             email,
             password,
             options: {
               data: {
-                role: roleSelection,
-                restaurant_id: "demo-restaurant-1",
+                role: "restaurant-admin",
+                restaurant_id: resolved.restaurantId,
+                outlet_id: resolved.outletId,
+                restaurant_name: restaurantName.trim() || undefined,
               },
             },
           })
 
           if (data?.session) {
             setSuccess("Account created successfully!")
-            const userRole = determineRole(email, roleSelection)
-            const posRole = userRole.startsWith("pos-") ? userRole.replace("pos-", "") : null
-            setCookiesAndRedirect(userRole, posRole)
+            setCookiesAndRedirect(userRole, null, resolved.restaurantId, resolved.outletId)
             return
           } else if (!signUpErr) {
-            setSuccess("Account registered! If confirmation is required, please check your inbox.")
+            setSuccess("Account successfully created! Please check your email to confirm and continue.")
+            setLoading(false)
+            return
+          } else {
+            setError(signUpErr.message || "Failed to create account")
             setLoading(false)
             return
           }
@@ -111,10 +178,38 @@ export default function RestaurantAdminLogin() {
             const metaRole =
               (data.user.user_metadata?.role as string) ||
               (data.user.app_metadata?.role as string)
+            const metaRestaurantId = data.user.user_metadata?.restaurant_id as string | undefined
             const userRole = determineRole(email, metaRole)
             const posRole = userRole.startsWith("pos-") ? userRole.replace("pos-", "") : null
-            setCookiesAndRedirect(userRole, posRole)
+            const resolved = await resolveTenantForUser(email, userRole, "signin", metaRestaurantId)
+            if (resolved.suspended || resolved.error || !resolved.restaurantId) {
+              try {
+                await supabase.auth.signOut()
+              } catch {}
+              setError(
+                resolved.error ||
+                  "Account not found. Please sign up first or contact your administrator."
+              )
+              setLoading(false)
+              return
+            }
+            setCookiesAndRedirect(userRole, posRole, resolved.restaurantId, resolved.outletId)
             return
+          } else if (signInErr) {
+            const isBuiltInDemo = [
+              "admin@nodedrbistro.in",
+              "hello@nodedrbistro.in",
+              "orders@nodedrbistro.in",
+              "kitchen@nodedrbistro.in",
+              "reception@nodedrbistro.in",
+              "superadmin@restropos.in",
+              "superadmin@platform.com",
+            ].includes(email.trim().toLowerCase())
+            if (!isBuiltInDemo) {
+              setError(signInErr.message || "Invalid email or password.")
+              setLoading(false)
+              return
+            }
           }
         }
       } catch (err: unknown) {
@@ -131,9 +226,19 @@ export default function RestaurantAdminLogin() {
 
       if (response.ok) {
         const data = await response.json()
-        setCookiesAndRedirect(data.role, data.posRole, data.restaurantId, data.outletId)
+        const resolved = await resolveTenantForUser(email, data.role, "signin", data.restaurantId)
+        if (resolved.suspended || resolved.error || !resolved.restaurantId) {
+          setError(
+            resolved.error ||
+              "Your account has been suspended. Please contact the platform admin to restore access."
+          )
+          setLoading(false)
+          return
+        }
+        setCookiesAndRedirect(data.role, data.posRole, resolved.restaurantId, resolved.outletId)
       } else {
-        setError("Invalid email or password")
+        const errData = await response.json().catch(() => null)
+        setError(errData?.error || "Invalid email or password")
         setLoading(false)
       }
     } catch {
@@ -263,20 +368,37 @@ export default function RestaurantAdminLogin() {
             </div>
 
             {mode === "signup" && (
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[#20252B]">Account Role</label>
-                <select
-                  value={roleSelection}
-                  onChange={(e) => setRoleSelection(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-white border border-[#E5E1D9] text-[#20252B] text-xs focus:outline-none focus:border-[#C46B4E] transition cursor-pointer"
-                >
-                  <option value="restaurant-admin">Restaurant Admin (Full Suite)</option>
-                  <option value="super-admin">Super Admin (Platform Owner)</option>
-                  <option value="pos-orders">POS Staff — Orders (Point of Sale)</option>
-                  <option value="pos-reception">POS Staff — Reception (Floor & Waitlist)</option>
-                  <option value="pos-kitchen">POS Staff — Kitchen (KDS Queue)</option>
-                </select>
-              </div>
+              <>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-[#20252B]">
+                    Restaurant Name <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={restaurantName}
+                    onChange={(e) => setRestaurantName(e.target.value)}
+                    placeholder="e.g. Spice Garden Bistro"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E5E1D9] text-[#20252B] text-xs placeholder-[#64748B]/70 focus:outline-none focus:border-[#C46B4E] transition"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-[#20252B]">
+                    Choose Plan <span className="text-red-500">*</span>
+                  </label>
+                  <select
+                    value={selectedPlan}
+                    onChange={(e) =>
+                      setSelectedPlan(e.target.value as "Starter" | "Pro" | "Enterprise")
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl bg-white border border-[#E5E1D9] text-[#20252B] text-xs focus:outline-none focus:border-[#C46B4E] transition cursor-pointer"
+                  >
+                    <option value="Starter">Starter — 1 Outlet (POS, QR Menu, Single KDS)</option>
+                    <option value="Pro">Pro — Up to 3 Outlets (Split KDS, Inventory, Reports)</option>
+                    <option value="Enterprise">Enterprise — Unlimited Outlets (Multi-Branch & SLA)</option>
+                  </select>
+                </div>
+              </>
             )}
 
             <button

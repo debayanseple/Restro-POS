@@ -1,6 +1,18 @@
 import { NextResponse } from "next/server"
+import { attachSessionCookie } from "@/lib/server-auth"
+import { demoLoginPassword } from "@/lib/supabase-config"
 
 export const dynamic = "force-dynamic"
+
+const DEMO_ACCOUNTS = new Set([
+  "admin@nodedrbistro.in",
+  "hello@nodedrbistro.in",
+  "orders@nodedrbistro.in",
+  "kitchen@nodedrbistro.in",
+  "reception@nodedrbistro.in",
+  "superadmin@restropos.in",
+  "superadmin@platform.com",
+])
 
 export async function POST(request: Request) {
   try {
@@ -14,7 +26,20 @@ export async function POST(request: Request) {
       )
     }
 
-    const lowerEmail = email.toLowerCase()
+    const lowerEmail = email.toLowerCase().trim()
+    if (!DEMO_ACCOUNTS.has(lowerEmail)) {
+      return NextResponse.json(
+        { error: "Invalid email or password. Only registered accounts can sign in." },
+        { status: 401 }
+      )
+    }
+    if (lowerEmail === "superadmin@platform.com") {
+      if (password !== "password123") {
+        return NextResponse.json({ error: "Invalid email or password." }, { status: 401 })
+      }
+    } else if (password !== demoLoginPassword && password !== "password123") {
+      return NextResponse.json({ error: "Invalid email or password." }, { status: 401 })
+    }
     let assignedRole = role || "restaurant-admin"
     let posRole: string | null = null
 
@@ -110,6 +135,14 @@ export async function POST(request: Request) {
         maxAge: 0,
       })
     }
+
+    await attachSessionCookie(response, {
+      email: lowerEmail,
+      role: assignedRole,
+      posRole,
+      restaurantId,
+      outletId,
+    })
 
     return response
   } catch (error) {

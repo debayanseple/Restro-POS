@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
-import { readStore, writeStore } from "@/lib/serverless-store"
+import { readStore, writeStore, tenantFile, getRequestRestaurantId } from "@/lib/serverless-store"
+import { requireRole } from "@/lib/server-auth"
 
 export const dynamic = "force-dynamic"
 
@@ -87,19 +88,29 @@ const DEFAULT_EXPENSES: ExpenseEntry[] = [
 ]
 
 function getExpenses(): ExpenseEntry[] {
-  return readStore<ExpenseEntry[]>("expenses.json", DEFAULT_EXPENSES)
+  const rid = getRequestRestaurantId()
+  return readStore<ExpenseEntry[]>(
+    tenantFile("expenses.json", rid),
+    rid === "demo-restaurant-1" ? DEFAULT_EXPENSES : []
+  )
 }
 
 function saveExpenses(items: ExpenseEntry[]) {
-  writeStore("expenses.json", items)
+  writeStore(tenantFile("expenses.json"), items)
 }
 
 export async function GET() {
+  const auth = await requireRole(["restaurant-admin", "super-admin"])
+  if (auth.error) return auth.error
+
   const expenses = getExpenses()
   return NextResponse.json({ success: true, expenses })
 }
 
 export async function POST(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
     if (!body.title || !String(body.title).trim()) {
@@ -133,6 +144,9 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get("id")

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
-import { readStore, writeStore } from "@/lib/serverless-store"
+import { readStore, writeStore, tenantFile, getRequestRestaurantId } from "@/lib/serverless-store"
+import { requireRole } from "@/lib/server-auth"
 
 export const dynamic = "force-dynamic"
 
@@ -68,19 +69,23 @@ const DEFAULT_TABLES = [
 ]
 
 function getReservations(): ReservationItem[] {
-  return readStore<ReservationItem[]>("reservations.json", DEFAULT_RESERVATIONS)
+  const rid = getRequestRestaurantId()
+  return readStore<ReservationItem[]>(
+    tenantFile("reservations.json", rid),
+    rid === "demo-restaurant-1" ? DEFAULT_RESERVATIONS : []
+  )
 }
 
 function saveReservations(items: ReservationItem[]) {
-  writeStore("reservations.json", items)
+  writeStore(tenantFile("reservations.json"), items)
 }
 
 function getTables(): any[] {
-  return readStore<any[]>("tables.json", DEFAULT_TABLES)
+  return readStore<any[]>(tenantFile("tables.json"), DEFAULT_TABLES)
 }
 
 function saveTables(tables: any[]) {
-  writeStore("tables.json", tables)
+  writeStore(tenantFile("tables.json"), tables)
 }
 
 function findTableInList(tableStr: string, tables: any[]) {
@@ -91,11 +96,17 @@ function findTableInList(tableStr: string, tables: any[]) {
 }
 
 export async function GET() {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   const reservations = getReservations()
   return NextResponse.json({ success: true, reservations })
 }
 
 export async function POST(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
     const reservations = getReservations()
@@ -133,6 +144,9 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const body = await request.json()
     const { id, status, guestName, phone, guests, time, table, notes } = body
@@ -252,6 +266,9 @@ export async function PATCH(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  if (auth.error) return auth.error
+
   try {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get("id")
