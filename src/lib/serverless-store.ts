@@ -73,12 +73,10 @@ export function readStore<T>(filename: string, fallback: T): T {
  * 3. Writes to /tmp/restro-data (writable on Vercel / serverless)
  */
 export function writeStore<T>(filename: string, data: T): void {
-  // Update in-memory cache
-  memoryCache[filename] = data
-
   const serialized = JSON.stringify(data, null, 2)
 
   // Try writing to local data dir (local dev)
+  let localError: unknown = null
   try {
     const localFile = path.join(LOCAL_DATA_DIR, filename)
     const localDir = path.dirname(localFile)
@@ -86,11 +84,13 @@ export function writeStore<T>(filename: string, data: T): void {
       fs.mkdirSync(localDir, { recursive: true })
     }
     fs.writeFileSync(localFile, serialized, "utf-8")
-  } catch {
+  } catch (err) {
     // Expected on read-only serverless filesystems like Vercel
+    localError = err
   }
 
   // Always write to /tmp in serverless environments
+  let tmpError: unknown = null
   try {
     const tmpFile = path.join(TMP_DATA_DIR, filename)
     const tmpDir = path.dirname(tmpFile)
@@ -99,8 +99,20 @@ export function writeStore<T>(filename: string, data: T): void {
     }
     fs.writeFileSync(tmpFile, serialized, "utf-8")
   } catch (err) {
+    tmpError = err
     console.warn(`[serverless-store] Failed to write to /tmp for ${filename}:`, err)
   }
+
+  // Only publish the new value once at least one durable location accepted it.
+  // Otherwise callers would report success for a change that disappears on restart.
+  if (localError && tmpError) {
+    throw new Error(
+      `Could not persist ${filename}: ${(tmpError as Error)?.message || String(tmpError)}`
+    )
+  }
+
+  // Update in-memory cache
+  memoryCache[filename] = data
 }
 
 export function getRequestRestaurantId(): string {

@@ -35,12 +35,17 @@ interface CartItem extends MenuItem {
 function CustomerMenuContent() {
   const searchParams = useSearchParams()
   const rawTableParam = searchParams.get("table") || searchParams.get("table_id") || ""
+  const qrToken = searchParams.get("qr") || searchParams.get("token") || ""
+  const hasQrToken = Boolean(qrToken)
+  const [qrTableName, setQrTableName] = useState("")
+  const [qrLinkError, setQrLinkError] = useState<string | null>(null)
   const isDemoUrl =
-    searchParams.get("demo") === "true" ||
-    searchParams.get("demo") === "1" ||
-    searchParams.get("mode") === "demo" ||
-    rawTableParam.toLowerCase().includes("demo") ||
-    !rawTableParam
+    !hasQrToken &&
+    (searchParams.get("demo") === "true" ||
+      searchParams.get("demo") === "1" ||
+      searchParams.get("mode") === "demo" ||
+      rawTableParam.toLowerCase().includes("demo") ||
+      !rawTableParam)
 
   // Fetch isAcceptingOrders & restaurant settings
   const [restaurantSettings, setRestaurantSettings] = useState<RestaurantSettings>(DEFAULT_RESTAURANT_SETTINGS)
@@ -49,6 +54,7 @@ function CustomerMenuContent() {
   const [showCustomAlert, setShowCustomAlert] = useState(false)
   const [customAlertMessage, setCustomAlertMessage] = useState<string>("")
   useEffect(() => {
+    if (hasQrToken) return
     let active = true
     fetch("/api/settings")
       .then((r) => (r.ok ? r.json() : null))
@@ -65,7 +71,7 @@ function CustomerMenuContent() {
     return () => {
       active = false
     }
-  }, [orderPausedPopupShown])
+  }, [hasQrToken, orderPausedPopupShown])
 
   // Format table identifier (e.g. "1" -> "Table 01", "Table 02" -> "Table 02")
   const normalizedTable = useMemo(() => {
@@ -78,10 +84,11 @@ function CustomerMenuContent() {
     return trimmed
   }, [rawTableParam, isDemoUrl])
 
-  const selectedTable = normalizedTable || (isDemoUrl ? "Demo Table 01" : "Table 01")
+  const selectedTable = qrTableName || normalizedTable || (isDemoUrl ? "Demo Table 01" : "Table 01")
   const isDemoMode = useMemo(() => {
+    if (hasQrToken) return false
     return isDemoUrl || selectedTable.toLowerCase().includes("demo")
-  }, [isDemoUrl, selectedTable])
+  }, [hasQrToken, isDemoUrl, selectedTable])
   const [selectedCategory, setSelectedCategory] = useState<string>("all")
   const [dietaryFilter, setDietaryFilter] = useState<"all" | "veg" | "non-veg">("all")
   const [searchQuery, setSearchQuery] = useState("")
@@ -225,6 +232,7 @@ function CustomerMenuContent() {
       body: JSON.stringify({
         table: selectedTable,
         type: type,
+        qr_token: qrToken || undefined,
       }),
     }).catch((err) => console.warn("Failed to log service request:", err))
 
@@ -252,6 +260,7 @@ function CustomerMenuContent() {
   const [menuItems, setMenuItems] = useState<MenuItem[]>(isDemoMode ? MASTER_MENU_CATALOG : [])
 
   useEffect(() => {
+    if (hasQrToken) return
     let isMounted = true
 
     const fetchMenu = async () => {
@@ -284,7 +293,53 @@ function CustomerMenuContent() {
       clearInterval(pollInterval)
       if (bc) bc.close()
     }
-  }, [])
+  }, [hasQrToken])
+
+  // A signed table token is the only way a fresh phone knows which restaurant
+  // it is ordering from. Load the scoped menu/settings/table from the server.
+  useEffect(() => {
+    if (!hasQrToken) return
+    let active = true
+    let timer: ReturnType<typeof setInterval> | undefined
+
+    const loadScopedMenu = async () => {
+      try {
+        const res = await fetch("/api/qr/menu", {
+          headers: { Authorization: `Bearer ${qrToken}` },
+          cache: "no-store",
+        })
+        if (!res.ok) {
+          if (active) setQrLinkError("This table link is no longer valid. Please ask staff to reprint the QR code.")
+          return
+        }
+        const data = await res.json()
+        if (!active) return
+        setQrLinkError(null)
+        if (Array.isArray(data.items)) setMenuItems(data.items)
+        if (data.settings) {
+          setRestaurantSettings((prev) => ({ ...prev, ...data.settings }))
+          setIsAcceptingOrders(data.settings.isAcceptingOrders ?? true)
+        }
+        if (data.table) {
+          if (data.table.name) setQrTableName(data.table.name)
+          setReceivedBill(data.table.sentBill || null)
+          if (data.table.sentBill?.sentAt && data.table.sentBill.sentAt !== lastSeenBillSentAtRef.current) {
+            lastSeenBillSentAtRef.current = data.table.sentBill.sentAt
+            setIsBillModalOpen(true)
+          }
+        }
+      } catch {
+        if (active) setQrLinkError("Could not load this table's menu. Check your connection and try again.")
+      }
+    }
+
+    loadScopedMenu()
+    timer = setInterval(loadScopedMenu, 5000)
+    return () => {
+      active = false
+      if (timer) clearInterval(timer)
+    }
+  }, [hasQrToken, qrToken])
 
   const matchesTableIdentifier = (candidate?: string | null, tableLabel?: string) => {
     if (!candidate || !tableLabel) return false
@@ -332,7 +387,7 @@ function CustomerMenuContent() {
 
   // Sync active order & table clear events (skip demo sandbox)
   useEffect(() => {
-    if (!selectedTable || isDemoMode) return
+    if (!selectedTable || isDemoMode || hasQrToken) return
 
     const checkSessionSync = async () => {
       try {
@@ -438,7 +493,7 @@ function CustomerMenuContent() {
       clearInterval(pollInterval)
       if (bc) bc.close()
     }
-  }, [activeOrder?.id, activeOrder?.order_number, selectedTable, isDemoMode])
+  }, [activeOrder?.id, activeOrder?.order_number, selectedTable, isDemoMode, hasQrToken])
 
   // Cart operations
   const addToCart = (item: MenuItem, portion?: "half" | "full", qty = 1) => {
@@ -529,6 +584,16 @@ function CustomerMenuContent() {
   // Handle Order Placement
   const handlePlaceOrder = async () => {
     if (cart.length === 0 || !selectedTable || isSubmitting) return
+    if (!isDemoMode && !hasQrToken) {
+      setCustomAlertMessage("This menu link is outdated. Please ask staff to reprint the table QR code.")
+      setShowCustomAlert(true)
+      return
+    }
+    if (qrLinkError && !isDemoMode) {
+      setCustomAlertMessage(qrLinkError)
+      setShowCustomAlert(true)
+      return
+    }
     if (isAcceptingOrders === false && !isDemoMode) {
       setCustomAlertMessage("Live orders are currently paused. Please ask staff for assistance or try again later.")
       setShowCustomAlert(true)
@@ -619,8 +684,7 @@ function CustomerMenuContent() {
     try {
       const generatedOrderNum = `ORD-${Math.floor(1000 + Math.random() * 9000)}`
       const payload = {
-        restaurant_id: "demo-restaurant-1",
-        outlet_id: "demo-outlet-1",
+        qr_token: qrToken,
         user_id: "customer_qr",
         order_number: generatedOrderNum,
         order_type: "dine-in",
@@ -629,7 +693,7 @@ function CustomerMenuContent() {
         total_amount: grandTotal,
         tax_amount: gst,
         discount_amount: 0,
-        payment_status: "PENDING",
+        payment_status: "UNPAID",
         payment_method: "CASH",
         customer_name: trimmedName,
         customer_phone: trimmedPhone,
@@ -698,7 +762,7 @@ function CustomerMenuContent() {
             <div>
               <div className="flex items-center gap-1.5">
                 <h1 className="font-bold text-sm tracking-tight text-[#20252B]">
-                  {isDemoMode ? "Demo Restaurant" : "Downtown Main Outlet"}
+                  {isDemoMode ? "Demo Restaurant" : restaurantSettings.restaurantName || "Restaurant"}
                 </h1>
                 {isDemoMode && (
                   <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-bold border border-amber-200">
@@ -728,6 +792,15 @@ function CustomerMenuContent() {
           </div>
         </div>
       </header>
+
+      {qrLinkError && (
+        <div className="max-w-xl mx-auto mt-3 px-4">
+          <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{qrLinkError}</span>
+          </div>
+        </div>
+      )}
 
       {orderPausedPopupShown && (
         <div

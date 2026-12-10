@@ -3,6 +3,7 @@ import { readStore, writeStore } from "@/lib/serverless-store"
 import type { DemoBookingRequest } from "@/app/api/contact/route"
 import { DEFAULT_RESTAURANT_SETTINGS, RestaurantSettings } from "@/lib/restaurant-settings"
 import { requireRole } from "@/lib/server-auth"
+import { seedTenantData } from "@/lib/seed-tenant"
 
 export const dynamic = "force-dynamic"
 
@@ -13,6 +14,7 @@ export interface TenantAccount {
   id: string
   name: string
   ownerName: string
+  ownerEmail?: string
   email: string
   phone: string
   city: string
@@ -264,6 +266,10 @@ export async function POST(request: Request) {
       const tenants = readStore<TenantAccount[]>("tenants.json", DEFAULT_TENANTS)
       const updated = [newTenant, ...tenants]
       writeStore("tenants.json", updated)
+      seedTenantData(newTenant.id, {
+        restaurantName: newTenant.name,
+        email: newTenant.email,
+      })
       const auditLogs = appendAuditLog(
         "Super Admin",
         `Provisioned ${status} Tenant`,

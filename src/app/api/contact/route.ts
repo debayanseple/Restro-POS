@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { readStore, writeStore } from "@/lib/serverless-store"
+import { requireRole } from "@/lib/server-auth"
 
 export const dynamic = "force-dynamic"
 
@@ -60,6 +61,8 @@ export async function POST(request: Request) {
 }
 
 export async function GET() {
+  const auth = await requireRole(["super-admin"])
+  if (auth.error) return auth.error
   const requests = readStore<DemoBookingRequest[]>("demo-requests.json", [])
   return NextResponse.json({ success: true, count: requests.length, requests })
 }

@@ -15,6 +15,8 @@ import {
 } from "lucide-react"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
+import { signInToPortal, resolvePortalSession } from "@/lib/portal-login"
+
 export default function PosLogin() {
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
@@ -26,17 +28,6 @@ export default function PosLogin() {
   const [showPassword, setShowPassword] = useState(false)
 
   const isConfigured = isSupabaseConfigured()
-
-  const determineRole = (userEmail: string, metaRole?: string) => {
-    if (metaRole) return metaRole
-    const lower = userEmail.toLowerCase()
-    if (lower.includes("superadmin") || lower.includes("super-admin")) return "super-admin"
-    if (lower.includes("kitchen") || lower.includes("chef") || lower.includes("cook")) return "pos-kitchen"
-    if (lower.includes("reception") || lower.includes("frontdesk") || lower.includes("host")) return "pos-reception"
-    if (lower.includes("orders") || lower.includes("cashier") || lower.includes("waiter")) return "pos-orders"
-    if (lower.includes("admin") || lower.includes("owner") || lower.includes("manager")) return "restaurant-admin"
-    return "pos-orders"
-  }
 
   const navigateByRole = (role: string, posRole?: string | null) => {
     if (role === "super-admin") {
@@ -54,105 +45,34 @@ export default function PosLogin() {
     }
   }
 
-  const setCookiesAndRedirect = (
-    role: string,
-    posRole: string | null | undefined,
-    restaurantId = "demo-restaurant-1",
-    outletId = "demo-outlet-1"
-  ) => {
-    document.cookie = "pos_role=; path=/; max-age=0"
-    document.cookie = `restaurant_id=${restaurantId}; path=/; max-age=86400`
-    document.cookie = `outlet_id=${outletId}; path=/; max-age=86400`
-    document.cookie = `user_role=${role}; path=/; max-age=86400`
-    if (posRole) {
-      document.cookie = `pos_role=${posRole}; path=/; max-age=86400`
-    }
-    navigateByRole(role, posRole)
-  }
-
-  const handleAuth = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault()
-    setLoading(true)
+  const handleAuth = async (event: React.FormEvent) => {
+    event.preventDefault()
     setError(null)
     setSuccess(null)
-
-    if (isConfigured) {
-      try {
-        if (mode === "signup") {
-          const { data, error: signUpErr } = await supabase.auth.signUp({
-            email,
-            password,
-            options: {
-              data: {
-                role: roleSelection,
-                restaurant_id: "demo-restaurant-1",
-              },
-            },
-          })
-
-          if (data?.session) {
-            setSuccess("Staff account created successfully!")
-            const userRole = determineRole(email, roleSelection)
-            const posRole = userRole.startsWith("pos-") ? userRole.replace("pos-", "") : null
-            setCookiesAndRedirect(userRole, posRole)
-            return
-          } else if (!signUpErr) {
-            setSuccess("Staff account registered! Please check your email to verify if required.")
-            setLoading(false)
-            return
-          }
-        } else {
-          const { data, error: signInErr } = await supabase.auth.signInWithPassword({
-            email,
-            password,
-          })
-
-          if (!signInErr && data.user) {
-            const metaRole =
-              (data.user.user_metadata?.role as string) ||
-              (data.user.app_metadata?.role as string)
-            const userRole = determineRole(email, metaRole)
-            const posRole = userRole.startsWith("pos-") ? userRole.replace("pos-", "") : null
-            setCookiesAndRedirect(userRole, posRole)
-            return
-          } else if (signInErr) {
-            const isBuiltInDemo = [
-              "admin@nodedrbistro.in",
-              "hello@nodedrbistro.in",
-              "orders@nodedrbistro.in",
-              "kitchen@nodedrbistro.in",
-              "reception@nodedrbistro.in",
-              "superadmin@restropos.in",
-              "superadmin@platform.com",
-            ].includes(email.trim().toLowerCase())
-            if (!isBuiltInDemo) {
-              setError(signInErr.message || "Invalid email or password.")
-              setLoading(false)
-              return
-            }
-          }
-        }
-      } catch (err: unknown) {
-        // Fallback
-      }
-    }
-
+    setLoading(true)
     try {
-      const response = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, role: roleSelection }),
-      })
+      let session
+      if (mode === "signup") {
+        if (!isConfigured) throw new Error("Registration requires a configured authentication provider.")
 
-      if (response.ok) {
-        const data = await response.json()
-        setCookiesAndRedirect(data.role, data.posRole, data.restaurantId, data.outletId)
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: { data: { requested_role: roleSelection } },
+        })
+        if (error) throw error
+        if (!data.session) {
+          setSuccess("Account registered. Check your email to confirm, then sign in.")
+          return
+        }
+        session = await resolvePortalSession(email)
       } else {
-        setError("Invalid email or password")
-        setLoading(false)
+        session = await signInToPortal(email, password)
       }
-    } catch {
-      setError("Login failed. Please check connection.")
+      navigateByRole(session.role, session.posRole)
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Login failed. Please check your connection.")
+    } finally {
       setLoading(false)
     }
   }
@@ -279,7 +199,7 @@ export default function PosLogin() {
 
             {mode === "signup" && (
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[#20252B]">Staff Role Assignment</label>
+                <label className="text-xs font-semibold text-[#20252B]">Requested staff role</label>
                 <select
                   value={roleSelection}
                   onChange={(e) => setRoleSelection(e.target.value)}

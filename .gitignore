@@ -32,6 +32,27 @@ yarn-error.log*
 # Vercel
 .vercel
 
+# Local tenant runtime data
+/data/tenants/
+
+# Local Codex configuration
+/.codex/
+
+# Locally installed agent skills (keep repository-owned skills tracked)
+/.agents/skills/deploy-to-vercel/
+/.agents/skills/design-taste-frontend/
+/.agents/skills/figma-designer/
+/.agents/skills/impeccable/
+/.agents/skills/landing-page-design/
+/.agents/skills/vercel-cli-with-tokens/
+/.agents/skills/vercel-composition-patterns/
+/.agents/skills/vercel-optimize/
+/.agents/skills/vercel-react-best-practices/
+/.agents/skills/vercel-react-native-skills/
+/.agents/skills/vercel-react-view-transitions/
+/.agents/skills/web-design-guidelines/
+/.agents/skills/writing-guidelines/
+
 # TypeScript Build Info
 *.tsbuildinfo
 

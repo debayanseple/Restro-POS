@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import { supabase } from "@/lib/supabase"
+import { resolvePortalSession } from "@/lib/portal-login"
 import { Button } from "@/components/ui/button"
 import { PortalShellSkeleton } from "@/components/ui/skeleton"
 
@@ -11,6 +12,12 @@ export default function AuthCallback() {
   const [onboarded, setOnboarded] = useState(false)
   const [checkingSession, setCheckingSession] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
+  async function enterPortal(email: string) {
+    const session = await resolvePortalSession(email)
+    setOnboarded(true)
+    router.replace(`/restaurant-admin?role=${session.role}`)
+  }
 
   useEffect(() => {
     // Exchange OAuth code for session
@@ -31,13 +38,14 @@ export default function AuthCallback() {
         const { data: user } = await supabase.auth.getUser()
 
         if (user?.user?.app_metadata?.onboarded) {
-          setOnboarded(true)
-          router.push("/restaurant-admin")
+          await enterPortal(user.user.email!)
           return
         }
 
         // Show onboarding for new users
         setOnboarded(false)
+      } catch (error) {
+        setError(error instanceof Error ? error.message : "Sign-in failed.")
       } finally {
         setCheckingSession(false)
       }
@@ -47,7 +55,6 @@ export default function AuthCallback() {
   }, [router])
 
   if (checkingSession || onboarded) {
-    if (onboarded) router.push("/restaurant-admin")
     return <PortalShellSkeleton variant="dashboard" isDarkMode={true} />
   }
 
@@ -74,10 +81,15 @@ export default function AuthCallback() {
             </p>
 
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault()
-                setOnboarded(true)
-                router.push("/restaurant-admin")
+                try {
+                  const { data } = await supabase.auth.getUser()
+                  if (!data.user?.email) throw new Error("Please sign in again.")
+                  await enterPortal(data.user.email)
+                } catch (error) {
+                  setError(error instanceof Error ? error.message : "Sign-in failed.")
+                }
               }}
               className="mt-4"
             >

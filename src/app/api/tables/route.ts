@@ -12,15 +12,14 @@ export const dynamic = "force-dynamic"
 
 const DEFAULT_TABLES = buildTablesFromFloors(DEFAULT_RESTAURANT_SETTINGS.floors, [])
 
-function getConfiguredFloors() {
-  const settings = readStore<RestaurantSettings>(tenantFile("settings.json"), DEFAULT_RESTAURANT_SETTINGS)
+function getConfiguredFloors(restaurantId: string) {
+  const settings = readStore<RestaurantSettings>(tenantFile("settings.json", restaurantId), DEFAULT_RESTAURANT_SETTINGS)
   return normalizeFloors(settings?.floors)
 }
 
-function getTables(): any[] {
-  const floors = getConfiguredFloors()
+function getTables(restaurantId: string, floors = getConfiguredFloors(restaurantId)): any[] {
   const expectedCount = floors.reduce((sum, f) => sum + f.tableCount, 0)
-  const stored = readStore<any[]>(tenantFile("tables.json"), DEFAULT_TABLES)
+  const stored = readStore<any[]>(tenantFile("tables.json", restaurantId), DEFAULT_TABLES)
   const needsSync =
     !Array.isArray(stored) ||
     stored.length !== expectedCount ||
@@ -28,154 +27,82 @@ function getTables(): any[] {
 
   if (needsSync) {
     const synced = buildTablesFromFloors(floors, Array.isArray(stored) ? stored : [])
-    writeStore(tenantFile("tables.json"), synced)
+    try {
+      writeStore(tenantFile("tables.json", restaurantId), synced)
+    } catch (err) {
+      // A read can still be served from the freshly derived floor plan.
+      console.warn("Could not persist synced tables:", err)
+    }
     return synced
   }
   return stored
 }
 
-function saveTables(tables: any[]) {
-  writeStore(tenantFile("tables.json"), tables)
+function matchesTable(table: { id: number; name: string }, value: unknown) {
+  const label = String(value ?? "").trim().toLowerCase()
+  const number = /^(?:table[\s-]*)?(\d+)$/.exec(label)
+  return label === table.name.trim().toLowerCase() || (number !== null && Number(number[1]) === table.id)
 }
 
+const staffRoles = ["restaurant-admin", "pos-*", "super-admin"]
+
 export async function GET() {
-  const floors = getConfiguredFloors()
-  const tables = getTables()
-  return NextResponse.json({ success: true, tables, floors })
+  const auth = await requireRole(staffRoles)
+  if (auth.error) return auth.error
+  const { restaurantId } = auth.session
+  const floors = getConfiguredFloors(restaurantId)
+  return NextResponse.json({ success: true, tables: getTables(restaurantId, floors), floors }, {
+    headers: { "Cache-Control": "private, no-store" },
+  })
 }
 
 export async function POST(request: Request) {
-  const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
+  const auth = await requireRole(staffRoles)
   if (auth.error) return auth.error
+  const { restaurantId } = auth.session
 
   try {
-    const body = await request.json()
-    const { table_id, status, isOpen, action, sentBill } = body
-    const nowIso = new Date().toISOString()
+    const { table_id, status, isOpen, action, sentBill } = await request.json()
+    const tables = getTables(restaurantId)
+    const table = tables.find((t) => matchesTable(t, table_id))
+    if (!table) return NextResponse.json({ error: "Table not found." }, { status: 404 })
 
-    let tables = getTables()
-
-    if (action === "send_bill") {
-      tables = tables.map((t) => {
-        const matches =
-          t.id === Number(table_id) ||
-          t.name.toLowerCase() === String(table_id).toLowerCase() ||
-          `table ${t.id}` === String(table_id).toLowerCase() ||
-          `table 0${t.id}` === String(table_id).toLowerCase()
-
-        if (matches) {
-          return {
-            ...t,
-            sentBill: sentBill || null,
-          }
-        }
-        return t
-      })
-
-      saveTables(tables)
-      return NextResponse.json({ success: true, tables })
+    const sendingBill = action === "send_bill"
+    const clearing = !sendingBill && status === "available"
+    if (!sendingBill && !["available", "occupied", "cleaning", "reserved", "out_of_service"].includes(status)) {
+      return NextResponse.json({ error: "Invalid table status." }, { status: 400 })
     }
-
-    const clearedTargets: Array<{ id: number; name: string }> = []
-
-    tables = tables.map((t) => {
-      const matches =
-        t.id === Number(table_id) ||
-        t.name.toLowerCase() === String(table_id).toLowerCase() ||
-        `table ${t.id}` === String(table_id).toLowerCase() ||
-        `table 0${t.id}` === String(table_id).toLowerCase()
-
-      if (matches) {
-        const nextStatus = status || t.status
-        if (nextStatus === "available") {
-          clearedTargets.push({ id: t.id, name: t.name })
-        }
-        return {
-          ...t,
-          status: nextStatus,
-          isOpen: nextStatus === "available" ? false : typeof isOpen === "boolean" ? isOpen : t.isOpen,
-          ...(nextStatus === "available" ? { clearedAt: nowIso, sentBill: null } : {}),
-        }
-      }
-      return t
-    })
-
-    saveTables(tables)
-
-    // When a table is cleared (becomes available), close/settle its current active orders
-    // so they remain in Order History while never appearing in future bills for this table.
-    if (clearedTargets.length > 0) {
-      try {
-        const savedOrders = readStore<any[]>(tenantFile("orders.json"), [])
-        if (Array.isArray(savedOrders) && savedOrders.length > 0) {
-          let ordersModified = false
-          const updatedOrders = savedOrders.map((o) => {
-            if (!o || o.status === "CANCELLED" || o.billed_closed_at || !o.table_id) {
-              return o
-            }
-            if (o.status === "CLOSED" && o.payment_status === "PAID") {
-              return o
-            }
-            const cleanOrderTable = String(o.table_id).toLowerCase().trim()
-            const belongsToClearedTable = clearedTargets.some(
-              (target) =>
-                cleanOrderTable === target.name.toLowerCase().trim() ||
-                cleanOrderTable === `table ${target.id}` ||
-                cleanOrderTable === `table 0${target.id}` ||
-                cleanOrderTable === String(target.id)
-            )
-            if (!belongsToClearedTable) return o
-
-            ordersModified = true
-            return {
-              ...o,
-              status: "CLOSED",
-              payment_status: "PAID",
-              kds_stage: "completed",
-              kitchen_stage: "completed",
-              bar_stage: "completed",
-              updated_at: nowIso,
-              billed_closed_at: nowIso,
-              order_items: Array.isArray(o.order_items)
-                ? o.order_items.map((it: any) => ({ ...it, status: "completed" }))
-                : o.order_items,
-              Payment: Array.isArray(o.Payment) && o.Payment.length > 0
-                ? o.Payment.map((p: any) => ({ ...p, status: "PAID" }))
-                : o.Payment,
-            }
-          })
-          if (ordersModified) {
-            writeStore(tenantFile("orders.json"), updatedOrders)
-          }
-        }
-      } catch (err) {
-        console.warn("Could not close table orders on clear:", err)
-      }
-
-      // Also resolve pending table assistance calls for the cleared table
-      try {
-        const savedReqs = readStore<any[]>(tenantFile("service-requests.json"), [])
-        if (Array.isArray(savedReqs) && savedReqs.length > 0) {
-          let reqsModified = false
-          const clearedIds = new Set(clearedTargets.map((t) => t.id))
-          const updatedReqs = savedReqs.map((req) => {
-            if (req.status !== "resolved" && clearedIds.has(Number(req.tableNumber))) {
-              reqsModified = true
-              return { ...req, status: "resolved", clearedAt: nowIso, clearedBy: "Table Cleared" }
-            }
-            return req
-          })
-          if (reqsModified) {
-            writeStore(tenantFile("service-requests.json"), updatedReqs)
-          }
-        }
-      } catch (err) {
-        console.warn("Could not resolve service requests on table clear:", err)
+    if (clearing) {
+      const orders = readStore<any[]>(tenantFile("orders.json", restaurantId), [])
+      if (orders.some((o) => matchesTable(table, o.table_id) && o.status !== "CANCELLED" && o.payment_status !== "PAID")) {
+        return NextResponse.json({ error: "Settle the outstanding orders before clearing this table." }, { status: 409 })
       }
     }
 
-    return NextResponse.json({ success: true, tables })
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    const now = new Date().toISOString()
+    const updated = sendingBill
+      ? { ...table, sentBill: sentBill || null }
+      : {
+          ...table,
+          status,
+          isOpen: clearing ? false : typeof isOpen === "boolean" ? isOpen : table.isOpen,
+          ...(clearing ? { clearedAt: now, sentBill: null } : {}),
+        }
+    const updatedTables = tables.map((t) => t.id === table.id ? updated : t)
+    writeStore(tenantFile("tables.json", restaurantId), updatedTables)
+
+    if (clearing || (sendingBill && sentBill)) {
+      const file = tenantFile("service-requests.json", restaurantId)
+      const requests = readStore<any[]>(file, [])
+      const shouldResolve = (r: any) => Number(r.tableNumber) === table.id && r.status !== "resolved" && (clearing || r.type === "bill")
+      if (requests.some(shouldResolve)) {
+        writeStore(file, requests.map((r) => shouldResolve(r)
+          ? { ...r, status: "resolved", clearedAt: now, clearedBy: clearing ? "Table Cleared" : "Bill Sent" }
+          : r))
+      }
+    }
+    return NextResponse.json({ success: true, tables: updatedTables })
+  } catch {
+    return NextResponse.json({ error: "Could not update the table." }, { status: 500 })
   }
 }

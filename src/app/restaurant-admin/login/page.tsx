@@ -15,13 +15,14 @@ import {
 } from "lucide-react"
 import { supabase, isSupabaseConfigured } from "@/lib/supabase"
 
+import { signInToPortal, resolvePortalSession } from "@/lib/portal-login"
+
 export default function RestaurantAdminLogin() {
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [restaurantName, setRestaurantName] = useState("")
   const [selectedPlan, setSelectedPlan] = useState<"Starter" | "Pro" | "Enterprise">("Starter")
   const [mode, setMode] = useState<"signin" | "signup">("signin")
-  const roleSelection = "restaurant-admin"
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -37,17 +38,6 @@ export default function RestaurantAdminLogin() {
       }
     }
   }, [])
-
-  const determineRole = (userEmail: string, metaRole?: string) => {
-    if (metaRole) return metaRole
-    const lower = userEmail.toLowerCase()
-    if (lower.includes("superadmin") || lower.includes("super-admin")) return "super-admin"
-    if (lower.includes("kitchen") || lower.includes("chef") || lower.includes("cook")) return "pos-kitchen"
-    if (lower.includes("reception") || lower.includes("frontdesk") || lower.includes("host")) return "pos-reception"
-    if (lower.includes("orders") || lower.includes("cashier") || lower.includes("waiter")) return "pos-orders"
-    if (lower.includes("admin") || lower.includes("owner") || lower.includes("manager")) return "restaurant-admin"
-    return "restaurant-admin"
-  }
 
   const navigateByRole = (role: string, posRole?: string | null) => {
     if (role === "super-admin") {
@@ -65,184 +55,39 @@ export default function RestaurantAdminLogin() {
     }
   }
 
-  const setCookiesAndRedirect = (
-    role: string,
-    posRole: string | null | undefined,
-    restaurantId = "demo-restaurant-1",
-    outletId = "demo-outlet-1"
-  ) => {
-    try {
-      localStorage.removeItem("restro_pos_orders")
-      localStorage.removeItem("restro_pos_tables")
-    } catch {}
-    document.cookie = "pos_role=; path=/; max-age=0"
-    document.cookie = `restaurant_id=${restaurantId}; path=/; max-age=86400`
-    document.cookie = `outlet_id=${outletId}; path=/; max-age=86400`
-    document.cookie = `user_role=${role}; path=/; max-age=86400`
-    if (posRole) {
-      document.cookie = `pos_role=${posRole}; path=/; max-age=86400`
-    }
-    navigateByRole(role, posRole)
-  }
-
-  const resolveTenantForUser = async (
-    userEmail: string,
-    userRole: string,
-    authMode: "signin" | "signup",
-    metaRestaurantId?: string
-  ): Promise<{ restaurantId: string; outletId: string; suspended?: boolean; error?: string }> => {
-    try {
-      const res = await fetch("/api/auth/resolve-tenant", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: userEmail,
-          role: userRole,
-          mode: authMode,
-          restaurantName: restaurantName.trim() || undefined,
-          plan: authMode === "signup" ? selectedPlan : undefined,
-          restaurantId: metaRestaurantId,
-        }),
-      })
-      const data = await res.json().catch(() => null)
-      if ((res.status === 403 && data?.suspended) || res.status === 404 || !res.ok) {
-        return {
-          restaurantId: "",
-          outletId: "",
-          suspended: Boolean(data?.suspended),
-          error:
-            data?.error ||
-            "Account not found or suspended. Please check your credentials or sign up.",
-        }
-      }
-      if (res.ok && data?.restaurantId) {
-        return {
-          restaurantId: data.restaurantId,
-          outletId: data.outletId || `out_${data.restaurantId}`,
-        }
-      }
-    } catch {}
-    return { restaurantId: "demo-restaurant-1", outletId: "demo-outlet-1" }
-  }
-
-  const handleAuth = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault()
+  const handleAuth = async (event: React.FormEvent) => {
+    event.preventDefault()
     setError(null)
     setSuccess(null)
-
-    if (mode === "signup" && !restaurantName.trim()) {
-      setError("Restaurant name is required to create an account.")
-      return
-    }
-
     setLoading(true)
-
-    if (isConfigured) {
-      try {
-        if (mode === "signup") {
-          const userRole = "restaurant-admin"
-          const resolved = await resolveTenantForUser(email, userRole, "signup")
-          const { data, error: signUpErr } = await supabase.auth.signUp({
-            email,
-            password,
-            options: {
-              data: {
-                role: "restaurant-admin",
-                restaurant_id: resolved.restaurantId,
-                outlet_id: resolved.outletId,
-                restaurant_name: restaurantName.trim() || undefined,
-              },
-            },
-          })
-
-          if (data?.session) {
-            setSuccess("Account created successfully!")
-            setCookiesAndRedirect(userRole, null, resolved.restaurantId, resolved.outletId)
-            return
-          } else if (!signUpErr) {
-            setSuccess("Account successfully created! Please check your email to confirm and continue.")
-            setLoading(false)
-            return
-          } else {
-            setError(signUpErr.message || "Failed to create account")
-            setLoading(false)
-            return
-          }
-        } else {
-          const { data, error: signInErr } = await supabase.auth.signInWithPassword({
-            email,
-            password,
-          })
-
-          if (!signInErr && data.user) {
-            const metaRole =
-              (data.user.user_metadata?.role as string) ||
-              (data.user.app_metadata?.role as string)
-            const metaRestaurantId = data.user.user_metadata?.restaurant_id as string | undefined
-            const userRole = determineRole(email, metaRole)
-            const posRole = userRole.startsWith("pos-") ? userRole.replace("pos-", "") : null
-            const resolved = await resolveTenantForUser(email, userRole, "signin", metaRestaurantId)
-            if (resolved.suspended || resolved.error || !resolved.restaurantId) {
-              try {
-                await supabase.auth.signOut()
-              } catch {}
-              setError(
-                resolved.error ||
-                  "Account not found. Please sign up first or contact your administrator."
-              )
-              setLoading(false)
-              return
-            }
-            setCookiesAndRedirect(userRole, posRole, resolved.restaurantId, resolved.outletId)
-            return
-          } else if (signInErr) {
-            const isBuiltInDemo = [
-              "admin@nodedrbistro.in",
-              "hello@nodedrbistro.in",
-              "orders@nodedrbistro.in",
-              "kitchen@nodedrbistro.in",
-              "reception@nodedrbistro.in",
-              "superadmin@restropos.in",
-              "superadmin@platform.com",
-            ].includes(email.trim().toLowerCase())
-            if (!isBuiltInDemo) {
-              setError(signInErr.message || "Invalid email or password.")
-              setLoading(false)
-              return
-            }
-          }
-        }
-      } catch (err: unknown) {
-        // Fallback to local
-      }
-    }
-
     try {
-      const response = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, role: roleSelection }),
-      })
-
-      if (response.ok) {
-        const data = await response.json()
-        const resolved = await resolveTenantForUser(email, data.role, "signin", data.restaurantId)
-        if (resolved.suspended || resolved.error || !resolved.restaurantId) {
-          setError(
-            resolved.error ||
-              "Your account has been suspended. Please contact the platform admin to restore access."
-          )
-          setLoading(false)
+      let session
+      if (mode === "signup") {
+        if (!isConfigured) throw new Error("Registration requires a configured authentication provider.")
+        if (!restaurantName.trim()) throw new Error("Restaurant name is required.")
+        const registration = { restaurantName: restaurantName.trim(), plan: selectedPlan }
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: { data: { restaurant_name: registration.restaurantName, requested_plan: selectedPlan } },
+        })
+        if (error) throw error
+        if (!data.session) {
+          setSuccess("Account registered. Check your email to confirm, then sign in.")
           return
         }
-        setCookiesAndRedirect(data.role, data.posRole, resolved.restaurantId, resolved.outletId)
+        session = await resolvePortalSession(email, registration)
       } else {
-        const errData = await response.json().catch(() => null)
-        setError(errData?.error || "Invalid email or password")
-        setLoading(false)
+        session = await signInToPortal(email, password)
       }
-    } catch {
-      setError("Login failed. Please check your connection.")
+      try {
+        localStorage.removeItem("restro_pos_orders")
+        localStorage.removeItem("restro_pos_tables")
+      } catch {}
+      navigateByRole(session.role, session.posRole)
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Login failed. Please check your connection.")
+    } finally {
       setLoading(false)
     }
   }

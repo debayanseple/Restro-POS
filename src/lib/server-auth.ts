@@ -70,6 +70,11 @@ export async function attachSessionCookie(
     path: "/",
     maxAge: ttlSeconds,
   })
+  const options = { path: "/", maxAge: ttlSeconds, sameSite: "lax" as const, secure: process.env.NODE_ENV === "production" }
+  response.cookies.set("restaurant_id", payload.restaurantId, options)
+  response.cookies.set("outlet_id", payload.outletId, options)
+  response.cookies.set("user_role", payload.role, options)
+  response.cookies.set("pos_role", payload.posRole || "", { ...options, maxAge: payload.posRole ? ttlSeconds : 0 })
   return response
 }
 

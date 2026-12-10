@@ -36,6 +36,7 @@ function saveSettings(settings: RestaurantSettings) {
           return {
             ...t,
             name: settings.restaurantName || t.name,
+            ownerEmail: t.ownerEmail ?? t.email,
             email: settings.email || t.email,
             phone: settings.phone || t.phone,
             city: settings.cityState || t.city,

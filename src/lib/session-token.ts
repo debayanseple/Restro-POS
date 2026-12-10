@@ -10,13 +10,9 @@ export interface SessionPayload {
 }
 
 function getSessionSecret(): string {
-  return (
-    process.env.SESSION_SECRET ||
-    process.env.AUTH_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    "restro-pos-dev-secret-change-in-prod"
-  )
+  const secret = process.env.SESSION_SECRET || process.env.AUTH_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!secret) throw new Error("Configure a private session signing secret")
+  return secret
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -52,7 +48,7 @@ export async function signSessionToken(payload: SessionPayload): Promise<string>
   const enc = new TextEncoder()
   const encodedPayload = toBase64Url(enc.encode(JSON.stringify(payload)))
   const key = await getHmacKey()
-  const sigBuffer = await crypto.subtle.sign("HMAC", key, enc.encode(encodedPayload))
+  const sigBuffer = await crypto.subtle.sign("HMAC", key, enc.encode(`restro-session-v2:${encodedPayload}`))
   const sig = toBase64Url(new Uint8Array(sigBuffer))
   return `${encodedPayload}.${sig}`
 }
@@ -74,7 +70,7 @@ export async function verifySessionToken(
       "HMAC",
       key,
       sigBytes.buffer as ArrayBuffer,
-      enc.encode(encodedPayload)
+      enc.encode(`restro-session-v2:${encodedPayload}`)
     )
     if (!valid) return null
 

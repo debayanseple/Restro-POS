@@ -219,44 +219,44 @@ model Modifier {
 // Payment model - added since it was referenced
 model Payment {
   id              String        @id @default(uuid())
-  orderId         String
-  restaurantId    String
+  orderId         String        @map("order_id")
+  restaurantId    String        @map("restaurant_id")
   amount          Float
   status          PaymentStatus @default(UNPAID)
-  paymentMethod   PaymentMethod @default(MANUAL)
-  transactionId   String?
-  gatewayResponse Json?
-  recordedAt      DateTime      @default(now())
-  recordedBy      String?
-  isRefunded      Boolean       @default(false)
-  refundedAt      DateTime?
-  refundedBy      String?
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
+  paymentMethod   PaymentMethod @default(MANUAL) @map("payment_method")
+  transactionId   String?       @map("transaction_id")
+  gatewayResponse Json?         @map("gateway_response")
+  recordedAt      DateTime      @default(now()) @map("recorded_at")
+  recordedBy      String?       @map("recorded_by")
+  isRefunded      Boolean       @default(false) @map("is_refunded")
+  refundedAt      DateTime?     @map("refunded_at")
+  refundedBy      String?       @map("refunded_by")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
   Subscription    Subscription? @relation(fields: [subscriptionId], references: [id])
-  subscriptionId  String?
+  subscriptionId  String?       @map("subscription_id")
   Order           Order         @relation(fields: [orderId], references: [id])
 }
 
 // Order model
 model Order {
   id             String        @id @default(uuid())
-  restaurantId   String
-  outletId       String? // nullable = takeaway/delivery
-  userId         String
+  restaurantId   String        @map("restaurant_id")
+  outletId       String?       @map("outlet_id") // nullable = takeaway/delivery
+  userId         String        @map("user_id")
   status         OrderStatus   @default(OPEN)
-  orderType      OrderType     @default(DINE_IN)
-  tableId        String? // nullable = takeaway/delivery
-  totalAmount    Float
-  taxAmount      Float         @default(0)
-  discountAmount Float         @default(0)
-  paymentStatus  PaymentStatus @default(UNPAID)
-  paymentMethod  PaymentMethod @default(MANUAL)
+  orderType      OrderType     @default(DINE_IN) @map("order_type")
+  tableId        String?       @map("table_id") // nullable = takeaway/delivery
+  totalAmount    Float         @map("total_amount")
+  taxAmount      Float         @default(0) @map("tax_amount")
+  discountAmount Float         @default(0) @map("discount_amount")
+  paymentStatus  PaymentStatus @default(UNPAID) @map("payment_status")
+  paymentMethod  PaymentMethod @default(MANUAL) @map("payment_method")
   source         String // pos, waiter, kds, qr
-  orderNumber    String // unique order number
+  orderNumber    String        @map("order_number") // unique order number
   notes          String?
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
 
   orderItems OrderItem[]
   payments   Payment[]
@@ -266,17 +266,17 @@ model Order {
 // OrderItem model
 model OrderItem {
   id                  String     @id @default(uuid())
-  orderId             String
-  menuItemId          String
+  orderId             String     @map("order_id")
+  menuItemId          String     @map("menu_item_id")
   quantity            Int        @default(1)
-  unitPrice           Float // price at time of order
-  specialInstructions String?
+  unitPrice           Float      @map("unit_price") // price at time of order
+  specialInstructions String?    @map("special_instructions")
   modifiers           Modifier[]
-  createdAt           DateTime   @default(now())
+  createdAt           DateTime   @default(now()) @map("created_at")
   MenuItem            MenuItem   @relation(fields: [menuItemId], references: [id])
   Order               Order      @relation(fields: [orderId], references: [id])
   KDSTicket           KDSTicket? @relation(fields: [kDSTicketId], references: [id])
-  kDSTicketId         String?
+  kDSTicketId         String?    @map("kds_ticket_id")
 
   @@unique([orderId, menuItemId])
 }

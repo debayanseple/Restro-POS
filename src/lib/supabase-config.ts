@@ -29,4 +29,4 @@ export const isSupabaseConfigured = () =>
 export const isDemoLoginEnabled = () =>
   process.env.ALLOW_DEMO_LOGIN === "true"
 
-export const demoLoginPassword = process.env.DEMO_LOGIN_PASSWORD || "demo1234"
+export const demoLoginPassword = process.env.DEMO_LOGIN_PASSWORD

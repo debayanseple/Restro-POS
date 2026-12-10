@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useState, useEffect, useMemo, useRef, Suspense } from "react"
+import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { supabase } from "@/lib/supabase"
 import { TableQrModal, AllTablesQrModal } from "@/components/TableQrModal"
@@ -13,7 +13,6 @@ import { WaiterAlertOverlay } from "@/components/WaiterAlertOverlay"
 import { BillReceiptModal, BillReceiptOrder, BillReceiptOrderItem } from "@/components/BillReceiptModal"
 import { SuperAdminPortal } from "@/components/SuperAdminPortal"
 import {
-  buildTablesFromFloors,
   DEFAULT_RESTAURANT_SETTINGS,
   FloorConfig,
 } from "@/lib/restaurant-settings"
@@ -387,14 +386,29 @@ interface ReservationItem {
   notes?: string
 }
 
-const DEFAULT_TABLES_LIST: TableItem[] = buildTablesFromFloors(
-  DEFAULT_RESTAURANT_SETTINGS.floors,
-  []
-)
+function readStaffCookie(name: string) {
+  if (typeof document === "undefined") return ""
+  const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`))
+  return match ? decodeURIComponent(match[1]) : ""
+}
+
+function staffSessionScope() {
+  return document.cookie.split(";").map((part) => part.trim())
+    .filter((part) => /^(restaurant_id|outlet_id|user_role|pos_role)=/.test(part)).sort().join(";")
+}
+
+function matchesTableOrder(table: TableItem, identifier?: string | null) {
+  const label = String(identifier ?? "").trim().toLowerCase()
+  const number = /^(?:table[\s-]*)?(\d+)$/.exec(label)
+  return label === table.name.trim().toLowerCase() || (number !== null && Number(number[1]) === table.id)
+}
 
 function RestaurantAdminContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
+  const restaurantId = readStaffCookie("restaurant_id")
+  const outletId = readStaffCookie("outlet_id")
+  const userId = ""
 
   // Hydration safety flag & initial skeleton state
   const [isMounted, setIsMounted] = useState(false)
@@ -668,22 +682,10 @@ function RestaurantAdminContent() {
       document.documentElement.classList.add("dark")
     }
 
-    // Load saved tables from localStorage if available
+    // Discard snapshots left by older clients on shared terminals.
     try {
-      const savedTables = localStorage.getItem("restro_pos_tables")
-      if (savedTables) {
-        const parsed = JSON.parse(savedTables)
-        if (Array.isArray(parsed) && parsed.length > 0) setTables(parsed)
-      }
-    } catch {}
-
-    // Load saved orders from localStorage if available
-    try {
-      const savedOrders = localStorage.getItem("restro_pos_orders")
-      if (savedOrders) {
-        const parsed = JSON.parse(savedOrders)
-        if (Array.isArray(parsed) && parsed.length > 0) setOrders(parsed)
-      }
+      localStorage.removeItem("restro_pos_tables")
+      localStorage.removeItem("restro_pos_orders")
     } catch {}
 
     // Parse session authentication cookies
@@ -896,14 +898,15 @@ function RestaurantAdminContent() {
   }
 
   // --- TABLES STATE ---
-  const [tables, setTables] = useState<TableItem[]>(DEFAULT_TABLES_LIST)
+  const [tables, setTables] = useState<TableItem[]>([])
   const [floors, setFloors] = useState<FloorConfig[]>(DEFAULT_RESTAURANT_SETTINGS.floors)
   const [selectedFloorFilter, setSelectedFloorFilter] = useState<number | "all">("all")
   const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection>("outlet")
   const [selectedTableId, setSelectedTableId] = useState<number | null>(null)
   const [tableValidationError, setTableValidationError] = useState(false)
   const [showQrModal, setShowQrModal] = useState<TableItem | null>(null)
-  const [viewBillTable, setViewBillTable] = useState<TableItem | null>(null)
+  const [viewBillTableId, setViewBillTableId] = useState<number | null>(null)
+  const viewBillTable = tables.find((table) => table.id === viewBillTableId)
   const [sendingBillTableId, setSendingBillTableId] = useState<number | null>(null)
   const [billSentSuccessTableId, setBillSentSuccessTableId] = useState<number | null>(null)
   const [receiptPreview, setReceiptPreview] = useState<{ title: string; orders: BillReceiptOrder[] } | null>(null)
@@ -912,65 +915,6 @@ function RestaurantAdminContent() {
   const [waitlist, setWaitlist] = useState<Array<{ name: string; guests: number; time: string }>>([])
   const [waitlistName, setWaitlistName] = useState("")
   const [waitlistGuests, setWaitlistGuests] = useState(2)
-
-  // Persist tables to localStorage
-  useEffect(() => {
-    if (typeof window !== "undefined" && tables.length > 0) {
-      try {
-        localStorage.setItem("restro_pos_tables", JSON.stringify(tables))
-      } catch {}
-    }
-  }, [tables])
-
-  const matchesTableOrder = (table: TableItem, orderTableId?: string | null) => {
-    if (!orderTableId) return false
-
-    const norm = (v?: string | null): string =>
-      String(v ?? "")
-        .toLowerCase()
-        .trim()
-        .replace(/\s+/g, " ")
-
-    const numOf = (v?: string | null): number | null => {
-      const digits = String(v ?? "").replace(/\D/g, "")
-      if (!digits) return null
-      const n = parseInt(digits, 10)
-      return Number.isFinite(n) ? n : null
-    }
-
-    const orderNorm = norm(orderTableId)
-    if (!orderNorm) return false
-
-    // 1. Direct name match (any case / extra spacing)
-    if (orderNorm === norm(table.name)) return true
-
-    // 2. Numeric match: order id number == table.id or number in table name
-    const orderNum = numOf(orderTableId)
-    if (orderNum !== null) {
-      if (orderNum === table.id) return true
-      const nameNum = numOf(table.name)
-      if (nameNum !== null && nameNum === orderNum) return true
-    }
-
-    // 3. Loose alphanumeric match ignoring spaces/hyphens + leading zeros
-    //    e.g. "table1" ~ "table 1", "table-01" ~ "table 1", "table  1" ~ "table 1"
-    const loose = (s: string) => s.replace(/[^a-z0-9]/g, "").replace(/0+(\d+)$/, "$1")
-    const orderLoose = loose(orderNorm)
-    const nameLoose = loose(norm(table.name))
-    if (orderLoose && orderLoose === nameLoose) return true
-
-    // 4. Explicit "table N" / "table 0N" / raw id forms against table.id
-    const idStr = String(table.id)
-    if (
-      orderNorm === `table ${idStr}` ||
-      orderNorm === `table 0${idStr}` ||
-      orderNorm === idStr
-    ) {
-      return true
-    }
-
-    return false
-  }
 
   const resolveBillItemRate = (it: BillReceiptOrderItem): number => {
     const explicit = Number(it.unit_price)
@@ -989,59 +933,6 @@ function RestaurantAdminContent() {
     if (isHalf && match.halfPrice) return Number(match.halfPrice)
     if (isFull && match.fullPrice) return Number(match.fullPrice)
     return Number(match.price) || 0
-  }
-
-  const closeTableOrdersLocally = (targetId: number, tableList?: TableItem[]) => {
-    const sourceTables = tableList || tables
-    const targetTable = sourceTables.find((t) => t.id === targetId)
-    const nowIso = new Date().toISOString()
-
-    setOrders((prev) => {
-      let modified = false
-      const updated = prev.map((o) => {
-        if (o.status === "CANCELLED" || o.billed_closed_at || !o.table_id) return o
-        if (o.status === "CLOSED" && o.payment_status === "PAID") return o
-        const matches = targetTable
-          ? matchesTableOrder(targetTable, o.table_id)
-          : (() => {
-              const norm = String(o.table_id).toLowerCase().trim()
-              return norm === `table ${targetId}` || norm === `table 0${targetId}` || norm === String(targetId)
-            })()
-        if (!matches) return o
-
-        modified = true
-        return {
-          ...o,
-          status: "CLOSED",
-          payment_status: "PAID",
-          kds_stage: "completed" as const,
-          kitchen_stage: "completed" as const,
-          bar_stage: "completed" as const,
-          updated_at: nowIso,
-          billed_closed_at: nowIso,
-          order_items: (o.order_items || []).map((it) => ({ ...it, status: "completed" })),
-          Payment:
-            Array.isArray(o.Payment) && o.Payment.length > 0
-              ? o.Payment.map((p) => ({ ...p, status: "PAID" }))
-              : [
-                  {
-                    id: `pay_${Date.now()}`,
-                    order_id: o.id,
-                    amount: o.total_amount,
-                    status: "PAID",
-                    payment_method: o.payment_method || "MANUAL",
-                    recorded_at: nowIso,
-                  },
-                ],
-        }
-      })
-      if (modified && typeof window !== "undefined") {
-        try {
-          localStorage.setItem("restro_pos_orders", JSON.stringify(updated))
-        } catch {}
-      }
-      return modified ? updated : prev
-    })
   }
 
   const sendBillToCustomerQr = async (
@@ -1084,154 +975,32 @@ function RestaurantAdminContent() {
       hasUnpaid: totals.hasUnpaid,
     }
 
-    setTables((prev) =>
-      prev.map((t) => (t.id === table.id ? { ...t, sentBill } : t))
-    )
-    setViewBillTable((prev) => (prev && prev.id === table.id ? { ...prev, sentBill } : prev))
-
-    // Resolve any pending bill service requests for this table
-    const pendingBillReqs = (tableRequestsMap[table.id] || []).filter((r) => r.type === "bill")
-    if (pendingBillReqs.length > 0) {
-      setServiceRequests((prev) =>
-        prev.map((r) =>
-          pendingBillReqs.some((pr) => pr.id === r.id)
-            ? { ...r, status: "resolved", clearedAt: sentAt }
-            : r
-        )
-      )
-      Promise.all(
-        pendingBillReqs.map((r) =>
-          fetch("/api/service-requests", {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: r.id, status: "resolved", clearedBy: "Bill Sent" }),
-          })
-        )
-      ).catch(() => {})
-    }
-
     try {
-      await fetch("/api/tables", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          table_id: table.id,
-          action: "send_bill",
-          sentBill,
-        }),
-      })
-      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-        const bc = new BroadcastChannel("restro_sync_channel")
-        bc.postMessage({
-          type: "bill_sent",
-          table_id: table.id,
-          table_name: table.name,
-          sentBill,
-        })
-        bc.close()
-      }
+      await writeTable({ table_id: table.id, action: "send_bill", sentBill })
       setBillSentSuccessTableId(table.id)
       setTimeout(() => {
         setBillSentSuccessTableId((prev) => (prev === table.id ? null : prev))
       }, 3000)
     } catch (err) {
-      console.error("Failed to send bill to QR menu:", err)
+      showAlert(err instanceof Error ? err.message : "Could not send the bill.")
     } finally {
       setSendingBillTableId(null)
     }
   }
 
   const updateSpecificTableStatus = async (targetId: number, status: TableItem["status"]) => {
-    const nextIsOpen = status === "occupied"
-    const targetTable = tables.find((t) => t.id === targetId)
-    const nowIso = status === "available" ? new Date().toISOString() : undefined
-    setTables((prev) =>
-      prev.map((t) =>
-        t.id === targetId
-          ? {
-              ...t,
-              status,
-              isOpen: nextIsOpen,
-              ...(nowIso ? { clearedAt: nowIso, sentBill: null } : {}),
-            }
-          : t
-      )
-    )
-    setSelectedTableId(null)
-
-    if (status === "available") {
-      closeTableOrdersLocally(targetId)
-      if (targetTable) {
-        handleClearAllTableRequests(targetTable.name).catch(() => {})
-      }
-    }
-
     try {
-      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-        const bc = new BroadcastChannel("restro_sync_channel")
-        bc.postMessage({ type: "table_updated", table_id: targetId, status, isOpen: nextIsOpen })
-        if (status === "available") {
-          bc.postMessage({
-            type: "table_cleared",
-            table_id: targetId,
-            table_name: targetTable?.name || `Table ${targetId}`,
-          })
-        }
-        bc.close()
-      }
-      await fetch("/api/tables", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ table_id: targetId, status, isOpen: nextIsOpen }),
-      })
-    } catch {}
+      await writeTable({ table_id: targetId, status, isOpen: status === "occupied" })
+      setSelectedTableId(null)
+      if (status === "available") setViewBillTableId(null)
+    } catch (err) {
+      showAlert(err instanceof Error ? err.message : "Could not update the table.")
+    }
   }
 
   const setTableStatus = async (status: TableItem["status"]) => {
     if (selectedTableId === null) return
     await updateSpecificTableStatus(selectedTableId, status)
-  }
-
-  const toggleTableCode = async (tableId: number) => {
-    let nextState = false
-    let nextStatus: TableItem["status"] = "available"
-    setTables((prev) =>
-      prev.map((t) => {
-        if (t.id === tableId) {
-          nextState = !t.isOpen
-          nextStatus = nextState ? "occupied" : "available"
-          return {
-            ...t,
-            isOpen: nextState,
-            orderCode: nextState ? `ORD-${Math.floor(100 + Math.random() * 900)}` : undefined,
-            status: nextStatus,
-          }
-        }
-        return t
-      })
-    )
-
-    try {
-      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-        const bc = new BroadcastChannel("restro_sync_channel")
-        bc.postMessage({
-          type: "table_updated",
-          table_id: tableId,
-          status: nextStatus,
-          isOpen: nextState,
-        })
-        bc.close()
-      }
-      await fetch("/api/tables", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          table_id: tableId,
-          status: nextStatus,
-          isOpen: nextState,
-        }),
-      })
-    } catch {}
   }
 
   // --- POS STATE ---
@@ -2452,20 +2221,6 @@ function RestaurantAdminContent() {
   const [ordersFilter, setOrdersFilter] = useState("all")
   const [orders, setOrders] = useState<SupabaseOrder[]>([])
   const [activeOrderMenuId, setActiveOrderMenuId] = useState<string | null>(null)
-  const [isSubscribed, setIsSubscribed] = useState(false)
-  const [restaurantId, setRestaurantId] = useState("")
-  const [outletId, setOutletId] = useState<string | null>(null)
-  const [userId, setUserId] = useState("")
-
-  // Save orders to localStorage whenever updated
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      try {
-        localStorage.setItem("restro_pos_orders", JSON.stringify(orders))
-      } catch {}
-    }
-  }, [orders])
-
   // Close order actions menu when clicking outside
   useEffect(() => {
     const handleDocClick = () => setActiveOrderMenuId(null)
@@ -2475,292 +2230,111 @@ function RestaurantAdminContent() {
     }
   }, [activeOrderMenuId])
 
-  // Extract tenant context from cookies on mount
-  useEffect(() => {
-    // Parse restaurant_id from session cookie
-    const restaurantCookie = document.cookie.match(
-      /(?:(?:^|.)*restaurant_id=([^;])*)/
-    )?.[1]
-    
-    // Parse outlet_id from session cookie
-    const outletCookie = document.cookie.match(
-      /(?:(?:^|.)*outlet_id=([^;])*)/
-    )?.[1]
-    
-    setRestaurantId(restaurantCookie || "")
-    setOutletId(outletCookie ? outletCookie : null)
-    
-    // Get user ID from Supabase auth
-    supabase.auth.getUser().then(({ data: { user } }) => {
-      if (user) {
-        setUserId(user.id)
+  const mountedScope = useRef<string | null>(null)
+  const currentPoll = useRef<AbortController | null>(null)
+  const [refreshError, setRefreshError] = useState(false)
+  const [sessionEnded, setSessionEnded] = useState(false)
+
+  const staffRequest = useCallback(async (path: string, options: RequestInit = {}) => {
+    const scope = mountedScope.current
+    const checkScope = () => {
+      if (scope === null || mountedScope.current !== scope) throw new Error("Staff session ended.")
+      if (staffSessionScope() !== scope) {
+        setSessionEnded(true)
+        window.location.reload()
+        throw new Error("Staff session changed.")
       }
-    })
+    }
+    checkScope()
+    const res = await fetch(path, { ...options, cache: "no-store", credentials: "same-origin" })
+    const data = await res.json().catch(() => null)
+    checkScope()
+    if (res.status === 401 || (res.status === 403 && !options.method)) {
+      mountedScope.current = null
+      setSessionEnded(true)
+      window.location.replace("/restaurant-admin/login")
+    }
+    if (!res.ok || !data || data.success === false) {
+      throw new Error(data?.error || `Request failed (HTTP ${res.status}).`)
+    }
+    return data
   }, [])
 
-  const fetchTables = async () => {
+  const refreshStaff = useCallback(async (force = false) => {
+    if (mountedScope.current === null || (currentPoll.current && !force)) return
+    currentPoll.current?.abort()
+    const controller = new AbortController()
+    currentPoll.current = controller
+    const timeout = window.setTimeout(() => controller.abort(), 15000)
     try {
-      const res = await fetch("/api/tables")
-      if (res.ok) {
-        const data = await res.json()
-        if (data.tables && Array.isArray(data.tables)) {
-          setTables(data.tables)
-        }
-        if (data.floors && Array.isArray(data.floors) && data.floors.length > 0) {
-          setFloors(data.floors)
-        }
+      const [orderData, tableData, reservationData] = await Promise.all([
+        staffRequest("/api/orders", { signal: controller.signal }),
+        staffRequest("/api/tables", { signal: controller.signal }),
+        staffRequest("/api/reservations", { signal: controller.signal }),
+      ])
+      if (controller.signal.aborted || mountedScope.current === null) return
+      if (!Array.isArray(orderData.orders) || !Array.isArray(tableData.tables) || !Array.isArray(reservationData.reservations)) {
+        throw new Error("Incomplete staff update.")
       }
-    } catch {}
+      setOrders(orderData.orders)
+      setTables(tableData.tables)
+      if (Array.isArray(tableData.floors)) setFloors(tableData.floors)
+      setReservations(reservationData.reservations)
+      setRefreshError(false)
+    } catch {
+      if (currentPoll.current === controller) setRefreshError(true)
+    } finally {
+      window.clearTimeout(timeout)
+      if (currentPoll.current === controller) {
+        currentPoll.current = null
+        setIsBootstrapping(false)
+      }
+    }
+  }, [staffRequest])
+
+  useEffect(() => {
+    mountedScope.current = staffSessionScope()
+    const refresh = () => { void refreshStaff() }
+    refresh()
+    const interval = window.setInterval(refresh, 3000)
+    const resume = () => { if (!document.hidden) void refreshStaff(true) }
+    document.addEventListener("visibilitychange", resume)
+    window.addEventListener("pageshow", resume)
+    return () => {
+      mountedScope.current = null
+      currentPoll.current?.abort()
+      currentPoll.current = null
+      window.clearInterval(interval)
+      document.removeEventListener("visibilitychange", resume)
+      window.removeEventListener("pageshow", resume)
+    }
+  }, [refreshStaff])
+
+  const writeTable = async (body: Record<string, unknown>) => {
+    const data = await staffRequest("/api/tables", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    })
+    if (!Array.isArray(data.tables)) throw new Error("The server did not confirm the table update.")
+    setTables(data.tables)
+    void refreshStaff(true)
   }
 
-  const fetchReservations = async () => {
+  const patchOrder = async (orderId: string, changes: Record<string, unknown>): Promise<SupabaseOrder | null> => {
     try {
-      const res = await fetch("/api/reservations")
-      if (res.ok) {
-        const data = await res.json()
-        if (data.reservations && Array.isArray(data.reservations)) {
-          setReservations(data.reservations)
-        }
-      }
-    } catch {}
-  }
-
-  // Fetch orders, tables, and reservations with 3s background polling
-  useEffect(() => {
-    let active = true
-    Promise.all([fetchOrders(), fetchTables(), fetchReservations()]).finally(() => {
-      if (active) setIsBootstrapping(false)
-    })
-    const interval = setInterval(() => {
-      fetchOrders()
-      fetchTables()
-      fetchReservations()
-    }, 3000)
-    return () => {
-      active = false
-      clearInterval(interval)
-    }
-  }, [])
-
-  // Cross-tab synchronization via BroadcastChannel
-  useEffect(() => {
-    if (typeof window === "undefined" || !("BroadcastChannel" in window)) return
-
-    const channel = new BroadcastChannel("restro_sync_channel")
-    channel.onmessage = (event) => {
-      if (!event.data) return
-      if (event.data.type === "new_order" && event.data.order) {
-        const newOrd = event.data.order as SupabaseOrder
-        setOrders((prev) => {
-          const updated = [newOrd, ...prev.filter((o) => o.id !== newOrd.id)]
-          try {
-            localStorage.setItem("restro_pos_orders", JSON.stringify(updated))
-          } catch {}
-          return updated
-        })
-        if (newOrd.table_id) {
-          setTables((prev) =>
-            prev.map((t) => {
-              const m1 = t.name.toLowerCase().trim() === String(newOrd.table_id).toLowerCase().trim()
-              const m2 = `table ${t.id}` === String(newOrd.table_id).toLowerCase().trim()
-              const m3 = `table 0${t.id}` === String(newOrd.table_id).toLowerCase().trim()
-              if (m1 || m2 || m3) {
-                return { ...t, status: "occupied", isOpen: true }
-              }
-              return t
-            })
-          )
-        }
-      } else if (event.data.type === "table_updated" || event.data.type === "table_cleared") {
-        const { table_id, status } = event.data
-        const effectiveStatus = event.data.type === "table_cleared" ? "available" : status
-        setTables((prev) =>
-          prev.map((t) => {
-            if (t.id === Number(table_id) || t.name.toLowerCase() === String(table_id).toLowerCase()) {
-              return { ...t, status: effectiveStatus, isOpen: effectiveStatus === "occupied" }
-            }
-            return t
-          })
-        )
-        if (effectiveStatus === "available" && table_id) {
-          closeTableOrdersLocally(Number(table_id))
-        }
-      } else if (event.data.type === "tables_synced") {
-        if (Array.isArray(event.data.tables)) {
-          setTables(event.data.tables)
-        } else {
-          fetchTables()
-        }
-        if (Array.isArray(event.data.floors) && event.data.floors.length > 0) {
-          setFloors(event.data.floors)
-        }
-      } else if (event.data.type === "order_updated") {
-        const { order_id, station, stage, kitchen_stage, bar_stage, status, payment_status } = event.data
-        setOrders((prev) => {
-          const updated = prev.map((o) => {
-            if (o.id === order_id || o.order_number === order_id) {
-              const up = { ...o }
-              if (station === "kitchen" || kitchen_stage) {
-                up.kitchen_stage = stage || kitchen_stage
-              }
-              if (station === "bar" || bar_stage) {
-                up.bar_stage = stage || bar_stage
-              }
-              if (status) up.status = status
-              if (payment_status) up.payment_status = payment_status
-              return up
-            }
-            return o
-          })
-          try {
-            localStorage.setItem("restro_pos_orders", JSON.stringify(updated))
-          } catch {}
-          return updated
-        })
-      } else if (event.data.type === "item_updated") {
-        const { order_id, item_id, item_status } = event.data
-        setOrders((prev) => {
-          const updated = prev.map((o) => {
-            if (o.id === order_id || o.order_number === order_id) {
-              return {
-                ...o,
-                order_items: o.order_items?.map((it: any) =>
-                  it.id === item_id ? { ...it, status: item_status } : it
-                ),
-              }
-            }
-            return o
-          })
-          try {
-            localStorage.setItem("restro_pos_orders", JSON.stringify(updated))
-          } catch {}
-          return updated
-        })
-      } else if (event.data.type === "reservation_updated") {
-        fetchReservations()
-        fetchTables()
-      } else if (event.data.type === "refresh_orders") {
-        fetchOrders()
-        fetchTables()
-        fetchReservations()
-      }
-    }
-
-    return () => {
-      channel.close()
-    }
-  }, [])
-
-  const fetchOrders = async () => {
-    try {
-      const res = await fetch("/api/orders")
-      if (res.ok) {
-        const data = await res.json()
-        if (data.orders && Array.isArray(data.orders)) {
-          setOrders(data.orders as SupabaseOrder[])
-          try {
-            localStorage.setItem("restro_pos_orders", JSON.stringify(data.orders))
-          } catch {}
-          return
-        }
-      }
+      const data = await staffRequest("/api/orders", {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ order_id: orderId, ...changes }),
+      })
+      if (data.order?.id !== orderId) throw new Error("The server did not confirm the order update.")
+      setOrders((prev) => prev.map((order) => order.id === orderId ? data.order : order))
+      return data.order
     } catch (err) {
-      console.warn("Could not fetch orders from API:", err)
-    }
-
-    try {
-      const { data, error } = await supabase
-        .from("Order")
-        .select(`
-          *,
-          OrderItem(*),
-          Payment(*)
-        `)
-        .order("created_at", { ascending: false })
-
-      if (!error && data && data.length > 0) {
-        setOrders(data as SupabaseOrder[])
-        try {
-          localStorage.setItem("restro_pos_orders", JSON.stringify(data))
-        } catch {}
-      }
-    } catch (error: any) {
-      console.warn("Direct Supabase fetch note:", error.message)
+      showAlert(err instanceof Error ? err.message : "Could not update the order.")
+      return null
+    } finally {
+      void refreshStaff(true)
     }
   }
-
-  // Set up real-time subscription for new and updated orders
-  useEffect(() => {
-    if (!isSubscribed) {
-      const channel = supabase
-        .channel("orders_changes")
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "Order" },
-          (payload) => {
-            if (payload.eventType === "INSERT") {
-              setOrders((prev) => [payload.new as SupabaseOrder, ...prev.filter((o) => o.id !== (payload.new as any).id)])
-            } else if (payload.eventType === "UPDATE") {
-              setOrders((prev) =>
-                prev.map((o) => (o.id === (payload.new as any).id ? { ...o, ...(payload.new as any) } : o))
-              )
-            }
-          }
-        )
-        .on("broadcast", { event: "new_order" }, ({ payload }) => {
-          if (payload && payload.order) {
-            setOrders((prev) => [payload.order as SupabaseOrder, ...prev.filter((o) => o.id !== payload.order.id)])
-          }
-        })
-        .on("broadcast", { event: "order_updated" }, ({ payload }) => {
-          if (payload) {
-            setOrders((prev) =>
-              prev.map((o) => {
-                if (o.id === payload.order_id || o.order_number === payload.order_id) {
-                  const updated = { ...o }
-                  if (payload.station === "kitchen" || payload.kitchen_stage) {
-                    updated.kitchen_stage = payload.stage || payload.kitchen_stage
-                  }
-                  if (payload.station === "bar" || payload.bar_stage) {
-                    updated.bar_stage = payload.stage || payload.bar_stage
-                  }
-                  if (payload.status) updated.status = payload.status
-                  if (payload.payment_status) updated.payment_status = payload.payment_status
-                  return updated
-                }
-                return o
-              })
-            )
-          }
-        })
-        .on("broadcast", { event: "item_updated" }, ({ payload }) => {
-          if (payload) {
-            setOrders((prev) =>
-              prev.map((o) => {
-                if (o.id === payload.order_id || o.order_number === payload.order_id) {
-                  return {
-                    ...o,
-                    order_items: o.order_items?.map((it: any) =>
-                      it.id === payload.item_id ? { ...it, status: payload.item_status } : it
-                    ),
-                  }
-                }
-                return o
-              })
-            )
-          }
-        })
-        .subscribe()
-
-      setIsSubscribed(true)
-
-      // Cleanup on unmount
-      return () => {
-        supabase.removeChannel(channel)
-        setIsSubscribed(false)
-      }
-    }
-  }, [isSubscribed])
 
   // --- KDS TICKETS STATE (Kitchen/Bar Queue) ---
   const [kdsTickets, setKdsTickets] = useState<KdsTicket[]>([])
@@ -2844,200 +2418,18 @@ function RestaurantAdminContent() {
       nextStage = "completed"
     }
 
-    const station = ticket.station // "kitchen" | "bar"
-
-    // 1. Optimistically update local orders state ONLY for that station
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.id === ticket.orderId || o.order_number === ticket.orderId) {
-          const updatedOrder = { ...o }
-          if (station === "kitchen") {
-            updatedOrder.kitchen_stage = nextStage
-          } else if (station === "bar") {
-            updatedOrder.bar_stage = nextStage
-          }
-
-          // Also update items belonging to this station
-          if (updatedOrder.order_items) {
-            updatedOrder.order_items = updatedOrder.order_items.map((it: any) => {
-              const itemIsBar = isBarItem(it.MenuItem?.name || it.name || "")
-              if ((station === "bar" && itemIsBar) || (station === "kitchen" && !itemIsBar)) {
-                return {
-                  ...it,
-                  status: nextStage,
-                }
-              }
-              return it
-            })
-          }
-
-          // Calculate overall order status
-          const kStage = updatedOrder.kitchen_stage || "new"
-          const bStage = updatedOrder.bar_stage || "new"
-          const hasKitchenItems = updatedOrder.order_items?.some((it: any) => !isBarItem(it.MenuItem?.name || it.name || ""))
-          const hasBarItems = updatedOrder.order_items?.some((it: any) => isBarItem(it.MenuItem?.name || it.name || ""))
-
-          const kitchenDone = !hasKitchenItems || kStage === "completed"
-          const barDone = !hasBarItems || bStage === "completed"
-
-          if (kitchenDone && barDone) {
-            updatedOrder.status = "CLOSED"
-          } else if (
-            (hasKitchenItems && kStage === "ready") ||
-            (hasBarItems && bStage === "ready")
-          ) {
-            updatedOrder.status = "READY"
-          } else if (
-            (hasKitchenItems && kStage === "preparing") ||
-            (hasBarItems && bStage === "preparing")
-          ) {
-            updatedOrder.status = "PREPARING"
-          } else {
-            updatedOrder.status = "OPEN"
-          }
-
-          return updatedOrder
-        }
-        return o
-      })
-    )
-
-    // 2. Broadcast across tabs immediately
-    try {
-      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-        const bc = new BroadcastChannel("restro_sync_channel")
-        bc.postMessage({
-          type: "order_updated",
-          order_id: ticket.orderId,
-          station: station,
-          stage: nextStage,
-        })
-        bc.close()
-      }
-    } catch {}
-
-    // 3. Persist update to /api/orders
-    try {
-      await fetch("/api/orders", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          order_id: ticket.orderId,
-          station: station,
-          stage: nextStage,
-        }),
-      })
-    } catch (err) {
-      console.warn("Could not patch order KDS stage:", err)
-    }
+    await patchOrder(ticket.orderId, { station: ticket.station, stage: nextStage })
   }
 
   const toggleItemStatus = async (orderId: string, itemId: string) => {
-    let targetNewStatus = "ready"
-    let targetStation: "kitchen" | "bar" = "kitchen"
-
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.id === orderId || o.order_number === orderId) {
-          const updatedItems = o.order_items?.map((it: any) => {
-            if (it.id === itemId) {
-              const currentStatus = it.status || "new"
-              targetNewStatus = currentStatus === "ready" ? "new" : "ready"
-              const itemIsBar = isBarItem(it.MenuItem?.name || it.name || "")
-              targetStation = itemIsBar ? "bar" : "kitchen"
-              return { ...it, status: targetNewStatus }
-            }
-            return it
-          })
-          return { ...o, order_items: updatedItems }
-        }
-        return o
-      })
-    )
-
-    // Broadcast item update
-    try {
-      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-        const bc = new BroadcastChannel("restro_sync_channel")
-        bc.postMessage({
-          type: "item_updated",
-          order_id: orderId,
-          item_id: itemId,
-          item_status: targetNewStatus,
-          station: targetStation,
-        })
-        bc.close()
-      }
-    } catch {}
-
-    // Persist to API
-    try {
-      await fetch("/api/orders", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          order_id: orderId,
-          item_id: itemId,
-          item_status: targetNewStatus,
-        }),
-      })
-    } catch (err) {
-      console.warn("Could not patch item status:", err)
-    }
+    const order = orders.find((o) => o.id === orderId)
+    const item = order?.order_items?.find((it) => it.id === itemId)
+    if (item) await patchOrder(orderId, { item_id: itemId, item_status: item.status === "ready" ? "new" : "ready" })
   }
 
-  const updatePaymentStatus = async (orderId: string, newPaymentStatus: "PAID" | "UNPAID") => {
+  const updatePaymentStatus = (orderId: string, status: "PAID" | "UNPAID") => {
     setActiveOrderMenuId(null)
-
-    // 1. Optimistically update local orders
-    setOrders((prev) =>
-      prev.map((o) => {
-        if (o.id === orderId || o.order_number === orderId) {
-          return {
-            ...o,
-            payment_status: newPaymentStatus,
-            Payment: newPaymentStatus === "PAID" ? [
-              {
-                id: `pay_${Date.now()}`,
-                order_id: o.id,
-                amount: o.total_amount,
-                status: "PAID",
-                payment_method: "MANUAL",
-                recorded_at: new Date().toISOString(),
-              }
-            ] : null,
-          }
-        }
-        return o
-      })
-    )
-
-    // 2. Broadcast across tabs immediately
-    try {
-      if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-        const bc = new BroadcastChannel("restro_sync_channel")
-        bc.postMessage({
-          type: "order_updated",
-          order_id: orderId,
-          payment_status: newPaymentStatus,
-        })
-        bc.close()
-      }
-    } catch {}
-
-    // 3. Persist update to /api/orders
-    try {
-      await fetch("/api/orders", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          order_id: orderId,
-          payment_status: newPaymentStatus,
-        }),
-      })
-    } catch (err) {
-      console.warn("Could not patch payment status:", err)
-    }
+    return patchOrder(orderId, { payment_status: status })
   }
 
   // --- RESERVATIONS STATE (For Reception & Admin) ---
@@ -3413,7 +2805,7 @@ function RestaurantAdminContent() {
         : posKitchenMenuItems
       : adminMenuItems
 
-  if (!isMounted) {
+  if (!isMounted || sessionEnded) {
     return <PortalShellSkeleton variant={activeTab} isDarkMode={isDarkMode} />
   }
 
@@ -4120,6 +3512,7 @@ function RestaurantAdminContent() {
                 </button>
               </div>
             )}
+            {refreshError && <p role="alert" className="mb-3 text-sm text-amber-600">Could not refresh staff data. Retrying automatically.</p>}
             {isBootstrapping || isTabLoading ? (
               <SectionContentSkeleton tab={activeTab} isDarkMode={isDarkMode} />
             ) : userType !== "super-admin" && !canAccessTab(tenantPlan, activeTab) ? (
@@ -4716,12 +4109,12 @@ function RestaurantAdminContent() {
                                       isDarkMode ? "border-[#242735]" : "border-slate-100"
                                     }`}
                                   >
-                                    {(isOccupied || activeTableRequests.some((r) => r.type === "bill")) && (() => {
+                                    {(isOccupied || orders.some((o) => o.status !== "CANCELLED" && o.payment_status !== "PAID" && matchesTableOrder(table, o.table_id)) || activeTableRequests.some((r) => r.type === "bill")) && (() => {
                                       const hasBillReq = activeTableRequests.some((r) => r.type === "bill")
                                       return (
                                         <button
                                           onClick={() => {
-                                            setViewBillTable(table)
+                                            setViewBillTableId(table.id)
                                             setSelectedTableId(null)
                                           }}
                                           className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 font-semibold transition cursor-pointer ${
@@ -5004,7 +4397,7 @@ function RestaurantAdminContent() {
                                               t.name.toLowerCase().trim() === req.table.toLowerCase().trim()
                                           ) || null
                                         if (matched) {
-                                          setViewBillTable(matched)
+                                          setViewBillTableId(matched.id)
                                         }
                                       }}
                                       title="View and send bill to customer QR menu"
@@ -6192,13 +5585,14 @@ function RestaurantAdminContent() {
                               </td>
                               <td className="py-3.5 px-4 text-center">
                                 <button
-                                  onClick={() => updatePaymentStatus(o.id, o.payment_status === "PAID" ? "UNPAID" : "PAID")}
-                                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold inline-flex items-center gap-1.5 transition hover:scale-105 active:scale-95 cursor-pointer ${
+                                  onClick={() => updatePaymentStatus(o.id, "PAID")}
+                                  disabled={o.payment_status === "PAID"}
+                                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold inline-flex items-center gap-1.5 transition ${o.payment_status === "PAID" ? "cursor-not-allowed" : "hover:scale-105 active:scale-95 cursor-pointer"} ${
                                     o.payment_status === "PAID"
                                       ? "bg-blue-500/20 text-blue-400 border border-blue-500/30 hover:bg-blue-500/30"
                                       : "bg-amber-500/20 text-amber-400 border border-amber-500/30 hover:bg-amber-500/30"
                                   }`}
-                                  title={`Click to mark as ${o.payment_status === "PAID" ? "Unpaid" : "Paid"}`}
+                                  title={o.payment_status === "PAID" ? "Payment recorded" : "Click to record payment"}
                                 >
                                   <span
                                     className={`w-1.5 h-1.5 rounded-full ${
@@ -8799,9 +8193,7 @@ function RestaurantAdminContent() {
                 }}
                 onRefreshAll={async () => {
                   await Promise.all([
-                    fetchOrders(),
-                    fetchTables(),
-                    fetchReservations(),
+                    refreshStaff(true),
                     fetch("/api/inventory")
                       .then((r) => (r.ok ? r.json() : null))
                       .then((d) => {
@@ -9614,7 +9006,7 @@ function RestaurantAdminContent() {
                 inventoryItems={inventoryItems}
                 stockMovements={stockMovements}
                 teamMembers={teamMembers}
-                onUpdateOrderPaymentStatus={(orderId, status) => updatePaymentStatus(orderId, status)}
+                onUpdateOrderPaymentStatus={async (orderId, status) => { await updatePaymentStatus(orderId, status) }}
                 onNavigateTab={(tab) => setActiveTab(tab)}
               />
             ) : activeTab === "reports" ? (
@@ -9635,59 +9027,15 @@ function RestaurantAdminContent() {
               <MyDeliveriesModule
                 isDarkMode={isDarkMode}
                 orders={orders}
-                onUpdatePaymentStatus={(orderId, status) => updatePaymentStatus(orderId, status)}
+                onUpdatePaymentStatus={async (orderId, status) => { await updatePaymentStatus(orderId, status) }}
                 onAdvanceKdsTicket={(ticketId) => advanceKdsTicket(ticketId)}
                 onCompleteDispatchOrder={async (orderId) => {
-                  setOrders((prev) =>
-                    prev.map((o) =>
-                      o.id === orderId || o.order_number === orderId
-                        ? {
-                            ...o,
-                            status: "CLOSED",
-                            kitchen_stage: "completed",
-                            bar_stage: "completed",
-                            updated_at: new Date().toISOString(),
-                          }
-                        : o
-                    )
-                  )
-                  try {
-                    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-                      const bc = new BroadcastChannel("restro_sync_channel")
-                      bc.postMessage({
-                        type: "order_updated",
-                        order_id: orderId,
-                        kitchen_stage: "completed",
-                        bar_stage: "completed",
-                        status: "CLOSED",
-                      })
-                      bc.close()
-                    }
-                    await fetch("/api/orders", {
-                      method: "PATCH",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({
-                        order_id: orderId,
-                        kitchen_stage: "completed",
-                        bar_stage: "completed",
-                        status: "CLOSED",
-                      }),
-                    })
-                  } catch {}
+                  await patchOrder(orderId, {
+                    status: "CLOSED", kitchen_stage: "completed", bar_stage: "completed",
+                  })
                 }}
                 onUpdateOrderNotes={async (orderId, notes) => {
-                  setOrders((prev) =>
-                    prev.map((o) =>
-                      o.id === orderId || o.order_number === orderId ? { ...o, notes } : o
-                    )
-                  )
-                  try {
-                    await fetch("/api/orders", {
-                      method: "PATCH",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ order_id: orderId, notes }),
-                    })
-                  } catch {}
+                  await patchOrder(orderId, { notes })
                 }}
                 onStartNewOrder={(type) => {
                   setPosOrderType(type)
@@ -9700,10 +9048,7 @@ function RestaurantAdminContent() {
                 isDarkMode={isDarkMode}
                 onToggleTheme={toggleTheme}
                 initialSection={settingsInitialSection}
-                onTablesSynced={(syncedTables, syncedFloors) => {
-                  setTables(syncedTables)
-                  setFloors(syncedFloors)
-                }}
+                onTablesSynced={() => { void refreshStaff(true) }}
               />
             ) : (
               /* --- GENERIC RELEVANT MODULE --- */
@@ -11318,14 +10663,9 @@ function RestaurantAdminContent() {
       {viewBillTable && (() => {
         const clearedAtMs = viewBillTable.clearedAt ? new Date(viewBillTable.clearedAt).getTime() : 0
         const billOrders = orders.filter((o) => {
-          if (o.status === "CANCELLED" || o.billed_closed_at) return false
-          if (!matchesTableOrder(viewBillTable, o.table_id)) return false
-          if (clearedAtMs > 0) {
-            const createdMs = new Date(o.created_at).getTime()
-            if (!Number.isNaN(createdMs) && createdMs <= clearedAtMs) return false
-          } else if (o.status === "CLOSED" && o.payment_status === "PAID") {
-            return false
-          }
+          if (o.status === "CANCELLED" || !matchesTableOrder(viewBillTable, o.table_id)) return false
+          if (o.payment_status !== "PAID") return true
+          if (o.billed_closed_at || (clearedAtMs && Date.parse(o.created_at) <= clearedAtMs)) return false
           return true
         })
 
@@ -11354,7 +10694,7 @@ function RestaurantAdminContent() {
 
         return (
           <div
-            onClick={() => setViewBillTable(null)}
+            onClick={() => setViewBillTableId(null)}
             className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 cursor-pointer animate-in fade-in"
           >
             <div
@@ -11399,7 +10739,7 @@ function RestaurantAdminContent() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setViewBillTable(null)}
+                  onClick={() => setViewBillTableId(null)}
                   className="w-8 h-8 rounded-full bg-black/5 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/15 flex items-center justify-center cursor-pointer transition"
                   aria-label="Close table bill"
                 >
@@ -11528,7 +10868,6 @@ function RestaurantAdminContent() {
                       type="button"
                       onClick={() => {
                         updateSpecificTableStatus(viewBillTable.id, "available")
-                        setViewBillTable(null)
                       }}
                       className={`px-3.5 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer ${
                         isDarkMode
@@ -11542,7 +10881,7 @@ function RestaurantAdminContent() {
                       type="button"
                       onClick={() => {
                         setSelectedTableId(viewBillTable.id)
-                        setViewBillTable(null)
+                        setViewBillTableId(null)
                         setActiveTab("pos")
                       }}
                       className="px-4 py-2 rounded-xl bg-[#C46B4E] hover:bg-[#B25C40] text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
@@ -11604,7 +10943,6 @@ function RestaurantAdminContent() {
                         type="button"
                         onClick={() => {
                           updateSpecificTableStatus(viewBillTable.id, "available")
-                          setViewBillTable(null)
                         }}
                         className={`px-3.5 py-2 rounded-xl border text-xs font-semibold transition cursor-pointer ${
                           isDarkMode
@@ -11626,12 +10964,12 @@ function RestaurantAdminContent() {
                         }
                         onClick={async () => {
                           if (!allItemsServed) return
-                          await Promise.all(
-                            billOrders
-                              .filter((o) => o.payment_status !== "PAID")
-                              .map((o) => updatePaymentStatus(o.id, "PAID"))
-                          )
-                          const paidOrders = billOrders.map((o) => ({ ...o, payment_status: "PAID" }))
+                          const paidOrders: SupabaseOrder[] = []
+                          for (const order of billOrders) {
+                            const confirmed = order.payment_status === "PAID" ? order : await updatePaymentStatus(order.id, "PAID")
+                            if (confirmed?.payment_status !== "PAID") return
+                            paidOrders.push(confirmed)
+                          }
                           await sendBillToCustomerQr(viewBillTable, paidOrders, {
                             subtotal,
                             totalTax,
@@ -11648,7 +10986,7 @@ function RestaurantAdminContent() {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => setViewBillTable(null)}
+                        onClick={() => setViewBillTableId(null)}
                         className="px-4 py-2 rounded-xl bg-[#20252B] hover:bg-[#2F363F] text-white text-xs font-bold transition cursor-pointer"
                       >
                         Done

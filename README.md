@@ -15,7 +15,7 @@ A multi-tenant Restaurant POS platform with three applications:
 | **UI Library** | shadcn/ui + Radix UI | Accessible components, consistent design across three apps, touch-friendly defaults. |
 | **Styling** | Tailwind CSS | Utility-first, responsive design for desktop/tablet/POS, easy theming. |
 | **Database** | PostgreSQL + Prisma ORM | Robust relational data, JSON columns for flexible menu items, Prisma migrations. |
-| **Authentication** | NextAuth.js (JWT) | Session management, integrates with Next OAuth if needed. |
+| **Authentication** | Supabase Auth and signed application sessions | Session management, integrates with Next OAuth if needed. |
 | **State Management** | React Query | Server state caching, stale-while-revalidate for KDS updates. |
 | **Notifications** | sonner | Simple toast notifications for orders/KDS events. |
 | **Deployment** | Vercel | Zero-config deployments, edge functions for middleware. |
@@ -45,14 +45,19 @@ Create a `.env` file in the root (based on `.env.example`):
 DATABASE_URL="postgresql://postgres:password@localhost:5432/restaurant_pos?schema=public"
 
 # Authentication
-NEXTAUTH_URL="http://localhost:3000"
-NEXTAUTH_SECRET="a-very-secret-key-minimum-32-chars-long"
+NEXT_PUBLIC_SUPABASE_URL=""
+NEXT_PUBLIC_SUPABASE_ANON_KEY=""
+SESSION_SECRET=""
 
 # Application
 APP_URL="http://localhost:3000"
 ```
 
-See `.env.example` for all available variables with safe placeholders.
+Set `SESSION_SECRET` to a private random value shared by all application instances. Generate one with `openssl rand -hex 32`. Deploying this authentication update requires existing users to sign in again.
+
+Owners sign in with the verified email registered to their restaurant. For POS staff, add their verified email and POS role to the restaurant team. For explicit assignments, set the Supabase user's server-managed `app_metadata.restaurant_id` and `app_metadata.role`. Grant platform administrators `app_metadata.role = "super-admin"` through trusted Supabase administration before rollout.
+
+For a demo environment, enable `ALLOW_DEMO_LOGIN=true` and set a private `DEMO_LOGIN_PASSWORD`. Demo credentials open only the designated demo restaurant or POS role. Platform administration requires a verified Supabase account.
 
 ### 3. Database setup
 

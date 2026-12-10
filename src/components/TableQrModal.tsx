@@ -38,6 +38,7 @@ export function TableQrModal({ table, onClose }: TableQrModalProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string>("")
   const [copied, setCopied] = useState(false)
   const [origin, setOrigin] = useState("")
+  const [tableToken, setTableToken] = useState("")
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -45,7 +46,28 @@ export function TableQrModal({ table, onClose }: TableQrModalProps) {
     }
   }, [])
 
-  const menuUrl = table && origin ? `${origin}/menu?table=${encodeURIComponent(table.name)}` : ""
+  useEffect(() => {
+    if (!table) return
+    let active = true
+    fetch("/api/qr/tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tableIds: [String(table.id)] }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const token = data?.tokens?.[String(table.id)]
+        if (active && typeof token === "string") setTableToken(token)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [table?.id])
+
+  const menuUrl = table && origin
+    ? `${origin}/menu?table=${encodeURIComponent(table.name)}${tableToken ? `&qr=${encodeURIComponent(tableToken)}` : ""}`
+    : ""
 
   useEffect(() => {
     if (menuUrl) {
@@ -324,6 +346,7 @@ interface AllTablesQrModalProps {
 export function AllTablesQrModal({ tables, onClose }: AllTablesQrModalProps) {
   const [qrMap, setQrMap] = useState<Record<string, string>>({})
   const [origin, setOrigin] = useState("")
+  const [tokens, setTokens] = useState<Record<string, string>>({})
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -332,13 +355,36 @@ export function AllTablesQrModal({ tables, onClose }: AllTablesQrModalProps) {
   }, [])
 
   useEffect(() => {
+    if (tables.length === 0) return
+    let active = true
+    fetch("/api/qr/tokens", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tableIds: tables.map((t) => String(t.id)) }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.tokens) setTokens(data.tokens)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [tables])
+
+  const menuUrlFor = (t: TableItemForQr) =>
+    tokens[String(t.id)]
+      ? `${origin}/menu?table=${encodeURIComponent(t.name)}&qr=${encodeURIComponent(tokens[String(t.id)])}`
+      : ""
+
+  useEffect(() => {
     if (!origin || tables.length === 0) return
 
     const generateAll = async () => {
       const results: Record<string, string> = {}
       for (const t of tables) {
         try {
-          const url = `${origin}/menu?table=${encodeURIComponent(t.name)}`
+          const url = `${origin}/menu?table=${encodeURIComponent(t.name)}${tokens[String(t.id)] ? `&qr=${encodeURIComponent(tokens[String(t.id)])}` : ""}`
           const qr = await QRCode.toDataURL(url, {
             width: 260,
             margin: 1,
@@ -353,7 +399,7 @@ export function AllTablesQrModal({ tables, onClose }: AllTablesQrModalProps) {
     }
 
     generateAll()
-  }, [tables, origin])
+  }, [tables, origin, tokens])
 
   const handlePrintAll = () => {
     const printWindow = window.open("", "_blank")
@@ -363,7 +409,7 @@ export function AllTablesQrModal({ tables, onClose }: AllTablesQrModalProps) {
       .map((t) => {
         const safeTableName = escapeHtml(t.name)
         const qr = qrMap[t.name] || ""
-        const url = `${origin}/menu?table=${encodeURIComponent(t.name)}`
+        const url = menuUrlFor(t) || `${origin}/menu?table=${encodeURIComponent(t.name)}`
         return `
           <div class="tent-card">
             <div class="tent-brand">RESTRO POS • DINE IN</div>

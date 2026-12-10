@@ -68,24 +68,23 @@ const DEFAULT_TABLES = [
   { id: 8, name: "Table 8", seats: 4, status: "available", isOpen: false },
 ]
 
-function getReservations(): ReservationItem[] {
-  const rid = getRequestRestaurantId()
+function getReservations(restaurantId = getRequestRestaurantId()): ReservationItem[] {
   return readStore<ReservationItem[]>(
-    tenantFile("reservations.json", rid),
-    rid === "demo-restaurant-1" ? DEFAULT_RESERVATIONS : []
+    tenantFile("reservations.json", restaurantId),
+    restaurantId === "demo-restaurant-1" ? DEFAULT_RESERVATIONS : []
   )
 }
 
-function saveReservations(items: ReservationItem[]) {
-  writeStore(tenantFile("reservations.json"), items)
+function saveReservations(items: ReservationItem[], restaurantId = getRequestRestaurantId()) {
+  writeStore(tenantFile("reservations.json", restaurantId), items)
 }
 
-function getTables(): any[] {
-  return readStore<any[]>(tenantFile("tables.json"), DEFAULT_TABLES)
+function getTables(restaurantId = getRequestRestaurantId()): any[] {
+  return readStore<any[]>(tenantFile("tables.json", restaurantId), DEFAULT_TABLES)
 }
 
-function saveTables(tables: any[]) {
-  writeStore(tenantFile("tables.json"), tables)
+function saveTables(tables: any[], restaurantId = getRequestRestaurantId()) {
+  writeStore(tenantFile("tables.json", restaurantId), tables)
 }
 
 function findTableInList(tableStr: string, tables: any[]) {
@@ -99,7 +98,7 @@ export async function GET() {
   const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
   if (auth.error) return auth.error
 
-  const reservations = getReservations()
+  const reservations = getReservations(auth.session.restaurantId)
   return NextResponse.json({ success: true, reservations })
 }
 
@@ -107,9 +106,10 @@ export async function POST(request: Request) {
   const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
   if (auth.error) return auth.error
 
+  const { restaurantId } = auth.session
   try {
     const body = await request.json()
-    const reservations = getReservations()
+    const reservations = getReservations(restaurantId)
 
     const newRes: ReservationItem = {
       id: body.id || `RES-${Math.floor(100 + Math.random() * 900)}`,
@@ -122,19 +122,31 @@ export async function POST(request: Request) {
       notes: body.notes || "",
     }
 
+    // Creation must respect the same table-conflict rule as the update path,
+    // otherwise a seated reservation can double-book an occupied table.
+    let tables = getTables(restaurantId)
+    const seating = newRes.status === "Arrived" || newRes.status === "Seated"
+    const targetTable = seating ? findTableInList(newRes.table, tables) : null
+    if (targetTable && targetTable.status !== "available") {
+      return NextResponse.json(
+        {
+          success: false,
+          conflict: true,
+          error: `Table ${targetTable.name} is currently ${String(targetTable.status).toUpperCase()}! You cannot seat this reservation there. Please choose an available table.`,
+        },
+        { status: 409 }
+      )
+    }
+
     const updated = [newRes, ...reservations]
-    saveReservations(updated)
+    saveReservations(updated, restaurantId)
 
     // If marked Arrived or Seated on creation, occupy the table
-    if (newRes.status === "Arrived" || newRes.status === "Seated") {
-      let tables = getTables()
-      const targetTable = findTableInList(newRes.table, tables)
-      if (targetTable) {
-        tables = tables.map((t) =>
-          t.id === targetTable.id ? { ...t, status: "occupied", isOpen: true } : t
-        )
-        saveTables(tables)
-      }
+    if (targetTable) {
+      tables = tables.map((t) =>
+        t.id === targetTable.id ? { ...t, status: "occupied", isOpen: true } : t
+      )
+      saveTables(tables, restaurantId)
     }
 
     return NextResponse.json({ success: true, reservation: newRes, reservations: updated })
@@ -155,7 +167,8 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "Reservation ID is required" }, { status: 400 })
     }
 
-    let reservations = getReservations()
+    const restaurantId = auth.session.restaurantId
+    let reservations = getReservations(restaurantId)
     const original = reservations.find((r) => r.id === id)
 
     if (!original) {
@@ -164,7 +177,7 @@ export async function PATCH(request: Request) {
 
     const newStatus = status || original.status
     const newTableStr = table || original.table
-    let tables = getTables()
+    let tables = getTables(restaurantId)
 
     // Conflict Check: If transitioning to "Arrived" or "Seated"
     if (newStatus === "Arrived" || newStatus === "Seated") {
@@ -200,7 +213,7 @@ export async function PATCH(request: Request) {
         tables = tables.map((t) =>
           t.id === targetTable.id ? { ...t, status: "occupied", isOpen: true } : t
         )
-        saveTables(tables)
+        saveTables(tables, restaurantId)
       }
     } else if (newStatus === "Completed" || newStatus === "Cancelled") {
       // Free table if it was previously occupied
@@ -210,7 +223,7 @@ export async function PATCH(request: Request) {
           tables = tables.map((t) =>
             t.id === targetTable.id ? { ...t, status: "available", isOpen: false } : t
           )
-          saveTables(tables)
+          saveTables(tables, restaurantId)
         }
       }
     } else if (original.table !== newTableStr && (original.status === "Arrived" || original.status === "Seated")) {
@@ -237,7 +250,7 @@ export async function PATCH(request: Request) {
           t.id === newTable.id ? { ...t, status: "occupied", isOpen: true } : t
         )
       }
-      saveTables(tables)
+      saveTables(tables, restaurantId)
     }
 
     const updatedItem: ReservationItem = {
@@ -252,13 +265,13 @@ export async function PATCH(request: Request) {
     }
 
     reservations = reservations.map((r) => (r.id === id ? updatedItem : r))
-    saveReservations(reservations)
+    saveReservations(reservations, restaurantId)
 
     return NextResponse.json({
       success: true,
       reservation: updatedItem,
       reservations,
-      tables: getTables(),
+      tables: getTables(restaurantId),
     })
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 })
@@ -277,24 +290,25 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: "Reservation ID is required" }, { status: 400 })
     }
 
-    let reservations = getReservations()
+    const restaurantId = auth.session.restaurantId
+    let reservations = getReservations(restaurantId)
     const target = reservations.find((r) => r.id === id)
 
     if (target && (target.status === "Arrived" || target.status === "Seated")) {
-      let tables = getTables()
+      let tables = getTables(restaurantId)
       const targetTable = findTableInList(target.table, tables)
       if (targetTable) {
         tables = tables.map((t) =>
           t.id === targetTable.id ? { ...t, status: "available", isOpen: false } : t
         )
-        saveTables(tables)
+        saveTables(tables, restaurantId)
       }
     }
 
     reservations = reservations.filter((r) => r.id !== id)
-    saveReservations(reservations)
+    saveReservations(reservations, restaurantId)
 
-    return NextResponse.json({ success: true, reservations, tables: getTables() })
+    return NextResponse.json({ success: true, reservations, tables: getTables(restaurantId) })
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 })
   }

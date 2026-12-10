@@ -2,7 +2,11 @@ import { NextResponse } from "next/server"
 import { supabase } from "@/lib/supabase"
 import { readStore, writeStore, tenantFile, getRequestRestaurantId } from "@/lib/serverless-store"
 import { MASTER_MENU_CATALOG } from "@/lib/menu-catalog"
-import { requireRole } from "@/lib/server-auth"
+import { getVerifiedSession, requireRole } from "@/lib/server-auth"
+import { issueOrderReceipt, readOrderReceipt } from "@/lib/order-receipt"
+import { getQrTables, verifyTableQrToken } from "@/lib/table-qr-token"
+import { DEFAULT_RESTAURANT_SETTINGS, type RestaurantSettings } from "@/lib/restaurant-settings"
+import { ORDER_TYPES, PAYMENT_METHODS, PAYMENT_STATUSES, generateOrderNumber, round2 } from "@/lib/order-utils"
 
 export const dynamic = "force-dynamic"
 
@@ -27,6 +31,65 @@ function resolveCatalogItemPrice(
 
   const rawPrice = Number(item?.unit_price ?? item?.unitPrice ?? item?.price ?? 0)
   return rawPrice > 0 ? rawPrice : 0
+}
+
+function findCatalogItem(item: any, catalog: any[]) {
+  const rawId = String(item?.baseItemId || item?.menu_item_id || item?.menuItemId || item?.id || "")
+    .replace(/__(half|full)$/i, "")
+  if (rawId) {
+    const byId = catalog.find((m: any) => String(m?.id) === rawId)
+    if (byId) return byId
+  }
+  const baseName = String(item?.MenuItem?.name || item?.name || item?.title || "")
+    .replace(/\s*\((half|full)\)$/i, "")
+    .toLowerCase()
+    .trim()
+  return baseName
+    ? catalog.find((m: any) => String(m?.name || "").toLowerCase().trim() === baseName) || null
+    : null
+}
+
+// Strictly resolve an item against the live catalog. Unlike the history helper,
+// this never falls back to a price supplied by the caller.
+function authoritativeLine(item: any, catalog: any[]) {
+  const menu = findCatalogItem(item, catalog)
+  if (!menu || menu.isAvailable === false) return null
+  const rawId = String(item?.menu_item_id || item?.menuItemId || item?.id || "")
+  const rawName = String(item?.MenuItem?.name || item?.name || item?.title || "").trim()
+  const requestedPortion = String(item?.portion || "").toLowerCase()
+  const isHalf =
+    /\(half\)$/i.test(rawName) || /__half$/i.test(rawId) || requestedPortion === "half"
+  const isFull =
+    /\(full\)$/i.test(rawName) || /__full$/i.test(rawId) || requestedPortion === "full"
+  if (isHalf && isFull) return null
+  if ((isHalf || isFull) && !menu.hasPortionOptions) return null
+  let price: number | undefined
+  if (isHalf) price = menu.halfPrice
+  else if (isFull) price = menu.fullPrice ?? menu.price
+  else price = menu.price
+  const quantity = Number(item?.quantity)
+  if (
+    typeof price !== "number" ||
+    !Number.isFinite(price) ||
+    price < 0 ||
+    price > 1_000_000 ||
+    !Number.isInteger(quantity) ||
+    quantity < 1 ||
+    quantity > 999
+  ) {
+    return null
+  }
+  return {
+    menu,
+    quantity,
+    unitPrice: round2(price),
+    name: isHalf ? `${menu.name} (Half)` : isFull ? `${menu.name} (Full)` : menu.name,
+  }
+}
+
+function rate(value: unknown) {
+  const n = Number(value)
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : 0
 }
 
 function loadSavedOrders(restaurantId?: string | null): any[] {
@@ -87,6 +150,9 @@ let cachedOrders: any[] = []
 export async function POST(request: Request) {
   try {
     const body = await request.json()
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Expected a JSON object." }, { status: 400 })
+    }
 
     // Defensive check: If this is an isolated demo order, simulate success without touching live database, orders.json, or occupying real tables
     const isDemoOrder =
@@ -116,85 +182,154 @@ export async function POST(request: Request) {
       })
     }
 
-    // Normalize parameter names across both camelCase and snake_case
-    const cookieRid = getRequestRestaurantId()
-    const restaurant_id =
-      cookieRid && cookieRid !== "demo-restaurant-1"
-        ? cookieRid
-        : body.restaurant_id || body.restaurantId || "demo-restaurant-1"
-    const outlet_id = body.outlet_id || body.outletId || null
-    const user_id = body.user_id || body.userId || "user-default"
-    const order_type = body.order_type || body.orderType || "dine-in"
-    const table_id = body.table_id || body.tableId || null
-    const items = body.items || []
-    
-    // Normalize numeric values
-    let total_amount = Number(body.total_amount ?? body.totalAmount ?? 0)
-    const tax_amount = Number(body.tax_amount ?? body.taxAmount ?? 0)
-    const discount_amount = Number(body.discount_amount ?? body.discountAmount ?? 0)
-    
-    const payment_status = body.payment_status || body.paymentStatus || "UNPAID"
-    const payment_method = body.payment_method || body.paymentMethod || "MANUAL"
-    const source = body.source || "pos"
-    const customer_name = (body.customer_name || body.customerName || "").trim() || null
-    const customer_phone = (body.customer_phone || body.customerPhone || "").trim() || null
-    const notes = body.notes || null
+    // Tenant selection comes only from a trusted source: a verified staff
+    // session or a signed table QR token. Caller-supplied IDs are ignored.
+    const session = await getVerifiedSession()
+    const qrToken = body.qr_token ?? body.qrToken ?? body.table_token ?? body.tableToken
+    const qrScope = qrToken ? await verifyTableQrToken(qrToken) : null
+    if (qrToken && !qrScope) {
+      return NextResponse.json({ error: "Ask staff to reprint this table QR code." }, { status: 403 })
+    }
+    if (!session && !qrScope) {
+      return NextResponse.json({ error: "A verified staff session or table QR code is required." }, { status: 401 })
+    }
+
+    const restaurant_id = session?.restaurantId || qrScope?.restaurantId || "demo-restaurant-1"
+    const outlet_id = session?.outletId || qrScope?.outletId || null
+    const user_id = session?.email || (qrScope ? "customer_qr" : "user-default")
+    const requestedType = body.order_type ?? body.orderType ?? "dine-in"
+    const order_type = (ORDER_TYPES as readonly string[]).includes(requestedType) ? requestedType : "dine-in"
+
+    let table_id: string | null = null
+    if (qrScope && outlet_id) {
+      const qrTable = getQrTables(restaurant_id, outlet_id).find((t) => String(t.id) === qrScope.tableId)
+      table_id = qrTable?.name || `Table ${qrScope.tableId}`
+    } else {
+      const requestedTable = body.table_id ?? body.tableId
+      table_id = requestedTable ? String(requestedTable).slice(0, 80) : null
+    }
+
+    const source = session
+      ? (typeof body.source === "string" ? body.source.slice(0, 40) : "pos")
+      : qrScope ? "QR_MENU" : "demo"
+    const customer_name = String(body.customer_name ?? body.customerName ?? "").trim().slice(0, 120) || null
+    const customer_phone = String(body.customer_phone ?? body.customerPhone ?? "").trim().slice(0, 24) || null
+    const notes = body.notes == null ? null : String(body.notes).slice(0, 2000)
 
     // Validate that items exist
-    if (!items || !Array.isArray(items) || items.length === 0) {
+    const items = body.items
+    if (!Array.isArray(items) || items.length === 0 || items.length > 200) {
       return NextResponse.json(
-        { error: "Cart is empty. Please add items to place an order." },
+        { error: "Cart must contain 1–200 lines." },
         { status: 400 }
       )
     }
 
-    // Resolve live catalog for authoritative item price fallback
+    // The live catalog is the only source of item prices.
     const liveCatalog = readStore<any[]>(
       tenantFile("menu.json", restaurant_id),
       restaurant_id === "demo-restaurant-1" ? MASTER_MENU_CATALOG : []
     )
-
-    // Authoritatively compute order total from catalog prices & quantities
-    const itemsSubtotal = items.reduce((sum: number, it: any) => {
-      const p = resolveCatalogItemPrice(it, liveCatalog)
-      const q = Math.max(1, Number(it.quantity ?? 1))
-      return sum + p * q
-    }, 0)
-    if (itemsSubtotal > 0) {
-      total_amount = Math.max(0, itemsSubtotal + tax_amount - discount_amount)
-    } else if (total_amount <= 0) {
-      total_amount = tax_amount
+    if (!liveCatalog.length) {
+      return NextResponse.json({ error: "The menu is unavailable. Please ask staff for help." }, { status: 409 })
     }
 
-    // Generate unique order number
-    const generatedOrderNumber =
-      body.order_number ||
-      body.orderNumber ||
-      `ORD-${Math.floor(1000 + Math.random() * 9000)}`
+    const lines: Array<{ item: any; menu: any; quantity: number; unitPrice: number; name: string }> = []
+    for (const item of items) {
+      const line = authoritativeLine(item, liveCatalog)
+      if (!line) {
+        const label = String(item?.name || item?.title || item?.menu_item_id || item?.id || "An item")
+        return NextResponse.json(
+          { error: `"${label.slice(0, 120)}" is unavailable or has an invalid price or quantity.` },
+          { status: 409 }
+        )
+      }
+      lines.push({ item, ...line })
+    }
 
+    const itemsSubtotal = round2(lines.reduce((sum, line) => sum + line.quantity * line.unitPrice, 0))
+
+    // Tax and discount are computed here, never copied from the request.
+    const settings = {
+      ...DEFAULT_RESTAURANT_SETTINGS,
+      ...readStore<Partial<RestaurantSettings>>(tenantFile("settings.json", restaurant_id), {}),
+    }
+    const tax_amount = round2(
+      round2(itemsSubtotal * rate(settings.cgstRate) / 100) +
+      round2(itemsSubtotal * rate(settings.sgstRate) / 100)
+    )
+    const requestedDiscount = Number(body.discount_amount ?? body.discountAmount ?? 0)
+    const discount_amount = session && Number.isFinite(requestedDiscount)
+      ? Math.min(Math.max(round2(requestedDiscount), 0), itemsSubtotal)
+      : 0
+    const total_amount = round2(itemsSubtotal + tax_amount - discount_amount)
+
+    const generatedOrderNumber = generateOrderNumber()
     const orderId = `ord_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`
+    const at = new Date().toISOString()
+
+    // Payment can only be recorded by an authenticated staff session. A
+    // customer checkout is always an unpaid order.
+    let payment_status = "UNPAID"
+    let payment_method = "MANUAL"
+    let payment: Record<string, unknown> | null = null
+    if (session) {
+      const requestedStatus = body.payment_status ?? body.paymentStatus
+      const requestedMethod = String(body.payment_method ?? body.paymentMethod ?? "MANUAL").toUpperCase()
+      const method = (PAYMENT_METHODS as readonly string[]).includes(requestedMethod) ? requestedMethod : "MANUAL"
+      const requestedAmount = body.amount_paid ?? body.amountPaid
+      if (requestedStatus !== undefined || requestedAmount !== undefined) {
+        const paid = requestedAmount === undefined
+          ? (requestedStatus === "PAID" ? total_amount : 0)
+          : Number(requestedAmount)
+        if (!Number.isFinite(paid) || paid < 0 || paid > total_amount || round2(paid) !== paid) {
+          return NextResponse.json({ error: "Paid amount must be between zero and the order total." }, { status: 400 })
+        }
+        const balance = round2(total_amount - paid)
+        const derived = requestedStatus === "REFUNDED" && paid === 0
+          ? "REFUNDED"
+          : paid === 0 && requestedStatus !== "PAID"
+            ? "UNPAID"
+            : balance === 0 ? "PAID" : "PARTIAL"
+        if (requestedStatus !== undefined) {
+          const normalized = String(requestedStatus).toUpperCase()
+          if (!(PAYMENT_STATUSES as readonly string[]).includes(normalized) || normalized !== derived) {
+            return NextResponse.json({ error: "Payment status does not match the paid amount." }, { status: 400 })
+          }
+        }
+        payment_status = derived
+        payment_method = method
+        if (paid > 0) {
+          payment = {
+            id: `pay_${Date.now()}`,
+            order_id: orderId,
+            amount: paid,
+            status: derived,
+            payment_method: method,
+            recorded_at: at,
+          }
+        }
+      }
+    }
 
     // Format order items with station categorization
-    const formattedItems = items.map((item: any, idx: number) => {
-      const itemName = item.name || item.title || "Menu Item"
-      const unitPrice = resolveCatalogItemPrice(item, liveCatalog)
-      const quantity = Number(item.quantity ?? 1)
-      const station = isBarItem(itemName) ? "bar" : "kitchen"
-      return {
-        id: `it_${Date.now()}_${idx}`,
-        order_id: orderId,
-        menu_item_id: item.menu_item_id || item.menuItemId || item.id || `m_${idx}`,
-        quantity,
-        unit_price: unitPrice,
-        special_instructions: item.specialInstructions || item.special_instructions || null,
-        name: itemName,
-        station,
-        status: "new",
-        MenuItem: {
-          name: itemName,
-        },
-      }
-    })
+    const formattedItems = lines.map((line, idx) => ({
+      id: `it_${Date.now()}_${idx}`,
+      order_id: orderId,
+      menu_item_id: line.menu.id,
+      quantity: line.quantity,
+      unit_price: line.unitPrice,
+      special_instructions: (() => {
+        const text = line.item?.specialInstructions ?? line.item?.special_instructions
+        return text == null ? null : String(text).slice(0, 300)
+      })(),
+      name: line.name,
+      station: line.menu.station || (line.menu.category === "drinks" ? "bar" : "kitchen"),
+      status: "new",
+      MenuItem: {
+        name: line.name,
+      },
+    }))
 
     // Construct the full order object with separate KDS stages for kitchen and bar
     const newOrder = {
@@ -226,63 +361,71 @@ export async function POST(request: Request) {
       customer_name,
       customer_phone,
       notes,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      created_at: at,
+      updated_at: at,
       order_items: formattedItems,
-      Payment: [
-        {
-          id: `pay_${Date.now()}`,
-          order_id: orderId,
-          amount: total_amount,
-          status: payment_status,
-          payment_method,
-          recorded_at: new Date().toISOString(),
-        },
-      ],
+      Payment: payment ? [payment] : [],
     }
 
-    // 1. Try persisting to Supabase if tables exist
+    // 1. Try persisting to Supabase if tables exist. The order, its lines and
+    // its payment are one unit: any failed child insert rolls the order back so
+    // the kitchen can never receive an incomplete database order.
     try {
-      const { data: dbOrder, error: orderError } = await supabase
+      const dbOrderType =
+        order_type === "takeaway" ? "TAKEAWAY" : order_type === "delivery" ? "DELIVERY" : "DINE_IN"
+      const dbPaymentMethod = ["CASH", "CARD", "UPI", "MANUAL"].includes(payment_method)
+        ? payment_method
+        : "MANUAL"
+      const { error: orderError } = await supabase
         .from("Order")
         .insert({
+          id: orderId,
           restaurant_id,
           outlet_id,
           user_id,
           status: "OPEN",
-          order_type,
+          order_type: dbOrderType,
           table_id: newOrder.table_id,
           total_amount,
           tax_amount,
           discount_amount,
           payment_status,
-          payment_method,
+          payment_method: dbPaymentMethod,
           source,
           order_number: generatedOrderNumber,
           notes,
+          created_at: at,
+          updated_at: at,
         })
-        .select()
-        .single()
+      if (orderError) throw orderError
 
-      if (!orderError && dbOrder) {
-        newOrder.id = dbOrder.id
+      const dbItems = formattedItems.map((item) => ({
+        order_id: orderId,
+        menu_item_id: item.menu_item_id,
+        quantity: item.quantity,
+        unit_price: item.unit_price,
+        special_instructions: item.special_instructions,
+      }))
+      const { error: itemsError } = await supabase.from("OrderItem").insert(dbItems)
+      if (itemsError) {
+        await supabase.from("Order").delete().eq("id", orderId)
+        throw itemsError
+      }
 
-        const dbItems = formattedItems.map((item) => ({
-          order_id: dbOrder.id,
-          menu_item_id: item.menu_item_id,
-          quantity: item.quantity,
-          unit_price: item.unit_price,
-          special_instructions: item.special_instructions,
-        }))
-
-        await supabase.from("OrderItem").insert(dbItems)
-        await supabase.from("Payment").insert({
-          order_id: dbOrder.id,
+      if (payment) {
+        const { error: paymentError } = await supabase.from("Payment").insert({
+          order_id: orderId,
           restaurant_id,
-          amount: total_amount,
-          status: payment_status,
-          payment_method,
+          amount: payment.amount,
+          status: payment.status,
+          payment_method: dbPaymentMethod,
+          recorded_at: at,
         })
+        if (paymentError) {
+          await supabase.from("OrderItem").delete().eq("order_id", orderId)
+          await supabase.from("Order").delete().eq("id", orderId)
+          throw paymentError
+        }
       }
     } catch (dbErr: any) {
       console.warn("Supabase database insert note (cache fallback active):", dbErr?.message || dbErr)
@@ -305,10 +448,8 @@ export async function POST(request: Request) {
       markTableOccupied(newOrder.table_id, restaurant_id)
     }
 
-    return NextResponse.json({
-      success: true,
-      order: newOrder,
-    })
+    const receiptToken = qrScope ? issueOrderReceipt({ restaurantId: restaurant_id, outletId: outlet_id!, orderId }) : null
+    return NextResponse.json({ success: true, order: newOrder, ...(receiptToken ? { receiptToken } : {}) })
   } catch (error: any) {
     console.error("Error creating order:", error?.message || error)
     return NextResponse.json(
@@ -321,9 +462,32 @@ export async function POST(request: Request) {
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url)
-    const restaurant_id = searchParams.get("restaurant_id")
-    const outlet_id = searchParams.get("outlet_id")
     const status = searchParams.get("status")
+
+    // Scope reads exactly like writes: verified staff session or signed table
+    // token, never a caller-supplied tenant ID.
+    const session = await getVerifiedSession()
+    const qrToken = searchParams.get("qr") || searchParams.get("token")
+    const qrScope = qrToken ? await verifyTableQrToken(qrToken) : null
+    if (qrToken && !qrScope) {
+      return NextResponse.json({ error: "Ask staff to reprint this table QR code." }, { status: 403 })
+    }
+    const receipt = request.headers.get("authorization")
+      ? readOrderReceipt(request.headers.get("authorization")!)
+      : null
+    if (!session && !receipt) return NextResponse.json({ error: "Unauthorized." }, { status: 401 })
+    if (!session && qrScope) return NextResponse.json({ error: "Use the order receipt to check order status." }, { status: 400 })
+    if (!session && !receipt) return NextResponse.json({ error: "Unauthorized." }, { status: 401 })
+    const restaurant_id = session?.restaurantId || receipt!.restaurantId
+    const outlet_id = session?.outletId || receipt!.outletId
+
+    // Receipt holders can retrieve only the order bound to their signed receipt.
+    if (receipt) {
+      const order = loadSavedOrders(restaurant_id).find((item) => item.id === receipt.orderId && item.outlet_id === outlet_id)
+      return order
+        ? NextResponse.json({ success: true, orders: [order] }, { headers: { "Cache-Control": "private, no-store" } })
+        : NextResponse.json({ error: "Order not found." }, { status: 404 })
+    }
 
     // 1. Try fetching from Supabase
     try {
@@ -362,20 +526,27 @@ export async function GET(request: Request) {
       if (!Array.isArray(o?.order_items)) return o
       return {
         ...o,
-        order_items: o.order_items.map((it: any) => ({
-          ...it,
-          unit_price: resolveCatalogItemPrice(it, liveCatalog),
-        })),
+        order_items: o.order_items.map((it: any) => {
+          // A recorded line price is the historical truth for old receipts: only
+          // hydrate legacy rows that never stored a usable price.
+          const recordedRaw = it?.unit_price ?? it?.unitPrice
+          const recorded = Number(recordedRaw)
+          const hasRecordedPrice = recordedRaw !== undefined && recordedRaw !== null && Number.isFinite(recorded) && recorded >= 0
+          return {
+            ...it,
+            unit_price: hasRecordedPrice ? recorded : resolveCatalogItemPrice(it, liveCatalog),
+          }
+        }),
       }
     })
-    if (restaurant_id) result = result.filter((o) => o.restaurant_id === restaurant_id)
-    if (outlet_id) result = result.filter((o) => o.outlet_id === outlet_id)
+    result = result.filter((o) => !o.restaurant_id || o.restaurant_id === restaurant_id)
+    if (outlet_id) result = result.filter((o) => !o.outlet_id || o.outlet_id === outlet_id)
     if (status) result = result.filter((o) => o.status === status)
 
     return NextResponse.json({
       success: true,
       orders: result,
-    })
+    }, { headers: { "Cache-Control": "private, no-store" } })
   } catch (error: any) {
     console.error("Error fetching orders:", error?.message || error)
     return NextResponse.json({
@@ -414,12 +585,45 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: "order_id is required" }, { status: 400 })
     }
 
+    if (payment_status !== undefined) {
+      if (!["restaurant-admin", "pos-orders", "super-admin"].includes(auth.session.role)) {
+        return NextResponse.json({ error: "Checkout access required to update payment status." }, { status: 403 })
+      }
+      if (!["PAID", "UNPAID"].includes(String(payment_status).toUpperCase())) {
+        return NextResponse.json({ error: "Invalid payment status." }, { status: 400 })
+      }
+    }
+
     cachedOrders = loadSavedOrders(rid)
     const order = cachedOrders.find((o) => o.id === targetId || o.order_number === targetId)
-    if (order) {
-      if (payment_status) {
-        order.payment_status = payment_status
+    if (!order) return NextResponse.json({ error: "Order not found." }, { status: 404 })
+    let newPayment: Record<string, unknown> | null = null
+    if (payment_status !== undefined) {
+      const nextPaymentStatus = String(payment_status).toUpperCase()
+      if (nextPaymentStatus === "UNPAID" && order.payment_status === "PAID") {
+        return NextResponse.json({ error: "A collected payment cannot be cleared. Record a refund instead." }, { status: 409 })
       }
+      if (nextPaymentStatus === "PAID" && order.payment_status !== "PAID") {
+        const amount = Number(order.total_amount)
+        if (!Number.isFinite(amount) || amount < 0) {
+          return NextResponse.json({ error: "Order total is invalid; payment cannot be recorded." }, { status: 409 })
+        }
+        const at = new Date().toISOString()
+        newPayment = {
+          id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          order_id: order.id,
+          amount,
+          status: "PAID",
+          payment_method: order.payment_method || "MANUAL",
+          recorded_at: at,
+        }
+        order.Payment = [...(Array.isArray(order.Payment) ? order.Payment : []), newPayment]
+        order.amount_paid = amount
+        order.balance_due = 0
+      }
+      order.payment_status = nextPaymentStatus
+    }
+    {
       if (notes !== undefined) {
         order.notes = notes
       }
@@ -490,25 +694,27 @@ export async function PATCH(request: Request) {
       const updateData: any = { updated_at: new Date().toISOString() }
       if (order?.status) updateData.status = order.status
       if (order?.payment_status) updateData.payment_status = order.payment_status
-      await supabase.from("Order").update(updateData).eq("id", targetId)
+      let query = supabase.from("Order").update(updateData).eq("id", targetId)
+      if (rid) query = query.eq("restaurant_id", rid)
+      if (auth.session.outletId) query = query.eq("outlet_id", auth.session.outletId)
+      if (newPayment) {
+        await supabase.from("Payment").insert({
+          order_id: order.id,
+          restaurant_id: rid,
+          amount: newPayment.amount,
+          status: newPayment.status,
+          payment_method: newPayment.payment_method,
+          recorded_at: newPayment.recorded_at,
+        })
+      }
+      await query
     } catch {}
 
     // Broadcast update to all connected screens
     try {
-      await supabase.channel("orders_changes").send({
-        type: "broadcast",
-        event: "order_updated",
-        payload: {
-          order_id: targetId,
-          station,
-          stage: targetStage,
-          kitchen_stage: order?.kitchen_stage,
-          bar_stage: order?.bar_stage,
-          item_id,
-          item_status,
-          status: order?.status,
-          payment_status: order?.payment_status,
-        },
+      await supabase.channel(`orders_changes:${rid}`).send({
+        type: "broadcast", event: "order_updated",
+        payload: { order_id: targetId, station, stage: targetStage, kitchen_stage: order?.kitchen_stage, bar_stage: order?.bar_stage, item_id, item_status, status: order?.status, payment_status: order?.payment_status },
       })
     } catch {}
 

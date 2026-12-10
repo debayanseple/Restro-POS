@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
-import { readStore, writeStore, tenantFile, getRequestRestaurantId } from "@/lib/serverless-store"
-import { requireRole } from "@/lib/server-auth"
+import { readStore, writeStore, tenantFile } from "@/lib/serverless-store"
+import { getVerifiedSession, requireRole } from "@/lib/server-auth"
+import { verifyTableQrToken } from "@/lib/table-qr-token"
 
 export const dynamic = "force-dynamic"
 
@@ -41,14 +42,13 @@ const DEFAULT_SERVICE_REQUESTS: ServiceRequest[] = [
   },
 ]
 
-function getServiceRequests(): ServiceRequest[] {
-  const rid = getRequestRestaurantId()
-  const fallback = rid === "demo-restaurant-1" ? DEFAULT_SERVICE_REQUESTS : []
-  return readStore<ServiceRequest[]>(tenantFile("service-requests.json", rid), fallback)
+function getServiceRequests(restaurantId: string): ServiceRequest[] {
+  const fallback = restaurantId === "demo-restaurant-1" ? DEFAULT_SERVICE_REQUESTS : []
+  return readStore<ServiceRequest[]>(tenantFile("service-requests.json", restaurantId), fallback)
 }
 
-function saveServiceRequests(requests: ServiceRequest[]) {
-  writeStore(tenantFile("service-requests.json"), requests)
+function saveServiceRequests(requests: ServiceRequest[], restaurantId: string) {
+  writeStore(tenantFile("service-requests.json", restaurantId), requests)
 }
 
 function parseTableNumber(tableStr: string): number {
@@ -61,7 +61,7 @@ export async function GET() {
   const auth = await requireRole(["restaurant-admin", "pos-*", "super-admin"])
   if (auth.error) return auth.error
 
-  const requests = getServiceRequests()
+  const requests = getServiceRequests(auth.session.restaurantId)
   return NextResponse.json({ success: true, requests })
 }
 
@@ -69,7 +69,20 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = await request.json()
-    const { table, type } = body
+    const qrToken = body.qr_token ?? body.qrToken ?? body.table_token ?? body.tableToken
+    const qrScope = qrToken ? await verifyTableQrToken(qrToken) : null
+    if (qrToken && !qrScope) {
+      return NextResponse.json({ error: "Ask staff to reprint this table QR code." }, { status: 403 })
+    }
+    const session = await getVerifiedSession()
+    if (!session && !qrScope) {
+      return NextResponse.json({ error: "A verified staff session or table QR code is required." }, { status: 401 })
+    }
+    // With a verified table token, derive its table from the token. Staff
+    // requests use the verified session's tenant and the selected table.
+    const table = qrScope && !session ? `Table ${qrScope.tableId}` : body.table
+    const { type } = body
+    const restaurantId = session?.restaurantId || qrScope!.restaurantId
 
     if (!table) {
       return NextResponse.json({ error: "Table identifier is required" }, { status: 400 })
@@ -93,8 +106,8 @@ export async function POST(request: Request) {
       bill: "Ask for Bill",
     }
 
-    const requests = getServiceRequests()
-    const tableNumber = parseTableNumber(table)
+    const requests = getServiceRequests(restaurantId)
+    const tableNumber = qrScope && !session ? Number(qrScope.tableId) : parseTableNumber(table)
     const formattedTable = tableNumber < 10 ? `Table 0${tableNumber}` : `Table ${tableNumber}`
 
     // Check if an identical request is already pending for this table
@@ -106,8 +119,8 @@ export async function POST(request: Request) {
       // Refresh the timestamp and message
       requests[existingIndex].createdAt = new Date().toISOString()
       if (body.message) requests[existingIndex].message = body.message
-      saveServiceRequests(requests)
-      return NextResponse.json({ success: true, request: requests[existingIndex], requests })
+      saveServiceRequests(requests, restaurantId)
+      return NextResponse.json({ success: true, request: requests[existingIndex] })
     }
 
     const newRequest: ServiceRequest = {
@@ -122,9 +135,9 @@ export async function POST(request: Request) {
     }
 
     requests.unshift(newRequest)
-    saveServiceRequests(requests)
+    saveServiceRequests(requests, restaurantId)
 
-    return NextResponse.json({ success: true, request: newRequest, requests })
+    return NextResponse.json({ success: true, request: newRequest })
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Failed to create service request" }, { status: 500 })
   }
@@ -139,7 +152,8 @@ export async function PATCH(request: Request) {
     const body = await request.json()
     const { id, status, clearedBy, clearAllTable } = body
 
-    let requests = getServiceRequests()
+    const restaurantId = auth.session.restaurantId
+    let requests = getServiceRequests(restaurantId)
 
     // If clearing all requests for a specific table
     if (clearAllTable) {
@@ -155,7 +169,7 @@ export async function PATCH(request: Request) {
         }
         return r
       })
-      saveServiceRequests(requests)
+      saveServiceRequests(requests, restaurantId)
       return NextResponse.json({ success: true, requests })
     }
 
@@ -175,7 +189,7 @@ export async function PATCH(request: Request) {
       clearedBy: clearedBy || "Front Desk",
     }
 
-    saveServiceRequests(requests)
+    saveServiceRequests(requests, restaurantId)
     return NextResponse.json({ success: true, request: requests[index], requests })
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Failed to update service request" }, { status: 500 })
@@ -192,11 +206,12 @@ export async function DELETE(request: Request) {
     const id = searchParams.get("id")
     const clearResolved = searchParams.get("clearResolved") === "true"
 
-    let requests = getServiceRequests()
+    const restaurantId = auth.session.restaurantId
+    let requests = getServiceRequests(restaurantId)
 
     if (clearResolved) {
       requests = requests.filter((r) => r.status === "pending")
-      saveServiceRequests(requests)
+      saveServiceRequests(requests, restaurantId)
       return NextResponse.json({ success: true, requests })
     }
 
@@ -205,7 +220,7 @@ export async function DELETE(request: Request) {
     }
 
     requests = requests.filter((r) => r.id !== id)
-    saveServiceRequests(requests)
+    saveServiceRequests(requests, restaurantId)
 
     return NextResponse.json({ success: true, requests })
   } catch (err: any) {

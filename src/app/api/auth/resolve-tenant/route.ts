@@ -3,20 +3,20 @@ import { cookies } from "next/headers"
 import { readStore, writeStore, tenantFile } from "@/lib/serverless-store"
 import { DEFAULT_RESTAURANT_SETTINGS, RestaurantSettings } from "@/lib/restaurant-settings"
 import type { TenantAccount, PlatformSettings, AuditLogEntry, PlanTier } from "@/app/api/super-admin/route"
-import { attachSessionCookie, getVerifiedSession } from "@/lib/server-auth"
+import { attachSessionCookie } from "@/lib/server-auth"
+import { seedTenantData } from "@/lib/seed-tenant"
 import { createClient } from "@/utils/supabase/server"
+
+import { demoAccountRoles } from "@/lib/demo-accounts"
+import { MASTER_TEAM_MEMBERS, type TeamMember } from "@/lib/team-catalog"
+import { isPosRole, ROLES, toPosRole } from "@/lib/roles"
 
 export const dynamic = "force-dynamic"
 
-const DEMO_EMAILS = new Set([
-  "admin@nodedrbistro.in",
-  "hello@nodedrbistro.in",
-  "orders@nodedrbistro.in",
-  "kitchen@nodedrbistro.in",
-  "reception@nodedrbistro.in",
-  "superadmin@restropos.in",
-  "superadmin@platform.com",
-])
+function issueSession(email: string, role: string, restaurantId: string, outletId: string, tenant?: TenantAccount) {
+  const session = { email, role, posRole: toPosRole(role), restaurantId, outletId }
+  return attachSessionCookie(NextResponse.json({ success: true, ...session, tenant }), session)
+}
 
 function deriveRestaurantName(email: string, providedName?: string): string {
   const clean = String(providedName || "").trim()
@@ -33,64 +33,31 @@ export async function POST(request: Request) {
   try {
     const body = await request.json()
     const email = String(body.email || "").trim().toLowerCase()
-    const role = String(body.role || "restaurant-admin")
     const mode = body.mode === "signup" ? "signup" : "signin"
     const providedName = body.restaurantName ? String(body.restaurantName).trim() : ""
-    const metadataRestaurantId = body.restaurantId ? String(body.restaurantId).trim() : ""
-    const requestedPlan: PlanTier = ["Starter", "Pro", "Enterprise"].includes(body.plan)
-      ? body.plan
-      : "Starter"
 
     if (!email) {
       return NextResponse.json({ error: "Email is required" }, { status: 400 })
     }
 
-    // Super-admin and built-in demo accounts stay on demo-restaurant-1
-    if (DEMO_EMAILS.has(email)) {
-      const existingSession = await getVerifiedSession()
-      if (!existingSession && mode === "signin") {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-      }
-      const res = NextResponse.json({
-        success: true,
-        restaurantId: "demo-restaurant-1",
-        outletId: "demo-outlet-1",
-      })
-      if (existingSession) {
-        await attachSessionCookie(res, {
-          email,
-          role: existingSession.role,
-          posRole: existingSession.posRole,
-          restaurantId: "demo-restaurant-1",
-          outletId: "demo-outlet-1",
-        })
-      }
-      return res
+    const { data, error } = await createClient(cookies()).auth.getUser()
+    const user = data.user
+    if (error || !user?.email_confirmed_at || user.email?.toLowerCase() !== email) {
+      return NextResponse.json({ error: "A verified sign-in is required." }, { status: 401 })
     }
 
-    // For signin mode, verify the caller has a real Supabase session matching this email
-    let verifiedSupabaseEmail: string | null = null
-    try {
-      const supabase = createClient(cookies())
-      const { data: userData } = await supabase.auth.getUser()
-      verifiedSupabaseEmail = userData?.user?.email?.toLowerCase() || null
-    } catch {}
-
-    if (mode === "signin" && verifiedSupabaseEmail !== email) {
-      return NextResponse.json(
-        { error: "Unauthorized. Valid authentication session required." },
-        { status: 401 }
-      )
+    const assignedRole = user.app_metadata?.role
+    const assignedTenant = user.app_metadata?.restaurant_id
+    if (assignedRole === "super-admin") {
+      return issueSession(email, assignedRole, "demo-restaurant-1", "demo-outlet-1")
     }
-
+    if (assignedRole && !ROLES.includes(assignedRole)) {
+      return NextResponse.json({ error: "Unrecognized account role." }, { status: 403 })
+    }
     const tenants = readStore<TenantAccount[]>("tenants.json", [])
-    const existing = tenants.find(
-      (t) =>
-        (t.email && t.email.toLowerCase() === email) ||
-        (metadataRestaurantId &&
-          metadataRestaurantId !== "demo-restaurant-1" &&
-          t.id === metadataRestaurantId)
-    )
+    const existing = assignedTenant
+      ? tenants.find((tenant) => tenant.id === assignedTenant)
+      : tenants.find((tenant) => (tenant.ownerEmail ?? tenant.email)?.trim().toLowerCase() === email)
 
     if (existing) {
       if (existing.status === "Suspended") {
@@ -102,29 +69,41 @@ export async function POST(request: Request) {
           { status: 403 }
         )
       }
-      const res = NextResponse.json({
-        success: true,
-        restaurantId: existing.id,
-        outletId: `out_${existing.id}`,
-        tenant: existing,
-      })
-      if (verifiedSupabaseEmail === email) {
-        const posRole = role.startsWith("pos-") ? role.replace("pos-", "") : null
-        await attachSessionCookie(res, {
-          email,
-          role,
-          posRole,
-          restaurantId: existing.id,
-          outletId: `out_${existing.id}`,
-        })
+      const owner = (existing.ownerEmail ?? existing.email)?.trim().toLowerCase() === email
+      if (!owner && !assignedRole) {
+        return NextResponse.json({ error: "No role assigned for this restaurant." }, { status: 403 })
       }
-      return res
+      return issueSession(email, assignedRole || "restaurant-admin", existing.id, `out_${existing.id}`, existing)
     }
 
-    if (mode === "signin") {
+    if (!assignedTenant && !assignedRole && mode === "signin" && !demoAccountRoles.has(email)) {
+      const matches = tenants.flatMap((tenant) => {
+        const team = readStore<TeamMember[]>(tenantFile("team.json", tenant.id), [])
+        return team.filter((member) =>
+          member.email?.trim().toLowerCase() === email && isPosRole(member.role) &&
+          !MASTER_TEAM_MEMBERS.some((sample) => sample.email.toLowerCase() === email)
+        ).map((member) => ({ tenant, role: member.role }))
+      })
+      if (matches.length > 1) {
+        return NextResponse.json({ error: "Multiple staff assignments. Ask your administrator to assign a restaurant." }, { status: 403 })
+      }
+      if (matches.length === 1) {
+        const { tenant, role } = matches[0]
+        if (tenant.status === "Suspended") {
+          return NextResponse.json({ error: "Your restaurant is suspended.", suspended: true }, { status: 403 })
+        }
+        return issueSession(email, role, tenant.id, `out_${tenant.id}`)
+      }
+    }
+
+    const demoRole = demoAccountRoles.get(email)
+    if ((!assignedTenant && demoRole) || (assignedTenant === "demo-restaurant-1" && assignedRole)) {
+      return issueSession(email, assignedRole || demoRole!, "demo-restaurant-1", "demo-outlet-1")
+    }
+    if (assignedTenant || assignedRole || (mode === "signin" && !user.user_metadata?.restaurant_name)) {
       return NextResponse.json(
         {
-          error: "Account not found. Please sign up first to register your restaurant.",
+          error: "No restaurant assignment found. Ask your administrator to add your verified email to the team, or register your restaurant.",
           notFound: true,
         },
         { status: 404 }
@@ -132,6 +111,8 @@ export async function POST(request: Request) {
     }
 
     // Create a brand-new isolated tenant for this user (on signup, or first signin of an existing Supabase user)
+    const plan = body.plan || user.user_metadata?.requested_plan
+    const requestedPlan: PlanTier = ["Starter", "Pro", "Enterprise"].includes(plan) ? plan : "Starter"
     const platformSettings = readStore<PlatformSettings>("platform-settings.json", {
       platformName: "Restro POS",
       supportEmail: "demo@restropos.in",
@@ -143,21 +124,19 @@ export async function POST(request: Request) {
       updatedAt: new Date().toISOString(),
     })
 
-    const newTenantId =
-      metadataRestaurantId && metadataRestaurantId !== "demo-restaurant-1"
-        ? metadataRestaurantId
-        : `ten_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-    const restaurantName = deriveRestaurantName(email, providedName)
+    const newTenantId = `ten_${crypto.randomUUID()}`
+    const restaurantName = deriveRestaurantName(email, providedName || user.user_metadata?.restaurant_name)
     const ownerName = (email.split("@")[0] || "Owner")
       .replace(/[._-]+/g, " ")
       .replace(/\b\w/g, (c) => c.toUpperCase())
 
     const now = new Date()
-    const initialStatus = mode === "signup" ? "Pending Review" : "Trial"
+    const initialStatus = "Pending Review"
     const newTenant: TenantAccount = {
       id: newTenantId,
       name: restaurantName,
       ownerName,
+      ownerEmail: email,
       email,
       phone: "",
       city: "India",
@@ -185,25 +164,21 @@ export async function POST(request: Request) {
       updatedAt: now.toISOString(),
     }
     writeStore(tenantFile("settings.json", newTenantId), initialSettings)
+    seedTenantData(newTenantId, { restaurantName, email })
 
     // Record in Super Admin audit log
     const logs = readStore<AuditLogEntry[]>("audit-logs.json", [])
     const entry: AuditLogEntry = {
       id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      actor: mode === "signup" ? "Self-Serve Signup" : "Account Login",
-      action: mode === "signup" ? "New Signup (Pending Review)" : "Provisioned Trial Tenant",
+      actor: "Self-Serve Signup",
+      action: "New Signup (Pending Review)",
       target: `${restaurantName} (${email})`,
       category: "tenant",
       timestamp: now.toISOString(),
     }
     writeStore("audit-logs.json", [entry, ...logs].slice(0, 200))
 
-    return NextResponse.json({
-      success: true,
-      restaurantId: newTenantId,
-      outletId: `out_${newTenantId}`,
-      tenant: newTenant,
-    })
+    return issueSession(email, "restaurant-admin", newTenantId, `out_${newTenantId}`, newTenant)
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to resolve tenant" },
